@@ -327,9 +327,11 @@ function RiderStatsBars(r, { compact = false } = {}) {
 
 /* ---------- Composant carte ----------
    Options : cls (classes CSS), attrs (attributs HTML), count (×N), noStats (sans jauges), badge (ex. « ✓ Possédée ») */
+/* true = les cartes n'affichent que l'image (aucun texte). Mettre false pour réafficher nom, profil et jauges. */
+const CARD_ART_ONLY = true;
 function cardHTML(r, o = {}) {
   if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
-  return `<div class="card fa r-${r.rarity} ${o.cls || ''}" ${o.attrs || ''}>
+  return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''} r-${r.rarity} ${o.cls || ''}" title="${esc(r.name)}" ${o.attrs || ''}>
     <div class="fa-art"><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
     <span class="fa-foil" aria-hidden="true"></span>
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
@@ -1047,6 +1049,7 @@ async function pageShop() {
    ===================================================================== */
 const PK_CUT = 15;        // hauteur de la ligne de découpe, en % du booster (à ajuster selon ton visuel)
 const PK_SOUND = true;    // mettre false pour couper les sons
+const PK_CAPTION = true;  // nom et rareté sous la carte pendant le reveal (hors de la carte). false = rien du tout
 const PK_GLOW = { rare: '#2C6BD8', ultra: '#7B3FD4', legendary: '#FFB800', mythic: '#E0A458', holographic: '#38E1FF' };
 
 /* Points du bord dentelé de la découpe */
@@ -1089,7 +1092,7 @@ function pkSfx(kind) {
 
 /* type = 'bronze' | 'silver' | 'gold' | 'eph' (booster éphémère) | 'shop' (carte seule, sans booster) */
 function showReveal(type, cards, title) {
-  cards = [...cards].sort((a, b) => rarityIdx(a.rarity) - rarityIdx(b.rarity)); // la meilleure en dernier
+  cards = [...cards].sort((a, b) => rarityIdx(a.rarity) - rarityIdx(b.rarity)); // les plus rares à la fin
   const heading = title || BOOSTERS[type]?.name || 'Ouverture';
   const hasPack = type !== 'shop';
   const packType = BOOSTERS[type] ? type : 'eph';
@@ -1120,59 +1123,153 @@ function showReveal(type, cards, title) {
       </div>
       <button class="btn" id="pkAuto" type="button">Ouvrir sans découper</button>
     </section>` : ''}
-    <section class="pk-phase pk-cards" id="pkCards" ${hasPack ? 'hidden' : ''}>
-      <h2 class="pk-title">${esc(heading)}</h2>
-      <p class="pk-hint" id="pkCount">Touche chaque carte pour la retourner</p>
-      <div class="reveal-grid">${cards.map((c, i) => `
-        <div class="flip pk-card" style="--i:${i}" data-rar="${esc(c.rarity)}" tabindex="0" role="button" aria-label="Retourner la carte ${i + 1}">
-          <div class="flip-in">
-            <div class="face back"><img src="img/card-back.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
-            <div class="face front">${cardHTML({ ...c, id: c.rider_id })}</div>
-          </div>
-        </div>`).join('')}</div>
-      <div class="row" style="justify-content:center">
-        <button class="btn" id="revAll" type="button">Tout révéler</button>
-        <button class="btn primary" id="revClose" type="button">Terminer</button>
+
+    <section class="pk-phase pk-cards" id="pkCards" hidden>
+      <div class="pk-bar">
+        <span class="pk-count" id="pkCount"></span>
+        <button class="btn small" id="pkSkip" type="button">Passer ⏭</button>
       </div>
+      <div class="pk-deck" id="pkDeck"></div>
+      <p class="pk-cap" id="pkCap"></p>
+      <p class="pk-hint" id="pkHint2"></p>
+      <button class="btn primary" id="pkNext" type="button" hidden>Carte suivante ▼</button>
+      <div class="pk-dots" id="pkDots">${cards.map(() => '<i></i>').join('')}</div>
+    </section>
+
+    <section class="pk-phase pk-sum" id="pkSum" hidden>
+      <h2 class="pk-title">${esc(heading)}</h2>
+      <p class="pk-hint">${cards.length} carte${cards.length > 1 ? 's' : ''} obtenue${cards.length > 1 ? 's' : ''}</p>
+      <div class="pk-sum-grid">${cards.map(c => `<div class="pk-sum-item">${cardHTML({ ...c, id: c.rider_id })}<small>${esc(c.name)}</small></div>`).join('')}</div>
+      <button class="btn primary" id="revClose" type="button">Terminer</button>
     </section>`;
   document.body.append(ov);
 
-  const onKey = e => { if (e.key === 'Escape') close(); };
+  const onKey = e => {
+    if (e.key === 'Escape') { close(); return; }
+    if (!stageOn) return;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); advance(e.key === 'ArrowDown' ? 'down' : 'up'); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (revealed) advance('up'); else flipCurrent(); }
+  };
   const close = () => { document.removeEventListener('keydown', onKey); ov.remove(); };
   document.addEventListener('keydown', onKey);
+  $('#revClose', ov).onclick = close;
 
-  /* ----- Phase 2 : les cartes ----- */
-  let flipped = 0;
-  const flipOne = f => {
-    if (f.classList.contains('up')) return;
+  /* ----- Phase 2 : les cartes, une par une ----- */
+  const deck = $('#pkDeck', ov), cap = $('#pkCap', ov), hint2 = $('#pkHint2', ov), nextBtn = $('#pkNext', ov);
+  const dots = $$('#pkDots i', ov);
+  let idx = 0, revealed = false, busy = false, stageOn = false, lastWheel = 0;
+
+  const mk = i => {
+    const c = cards[i];
+    const el = document.createElement('div');
+    el.className = 'flip pk-card';
+    el.dataset.rar = c.rarity;
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    el.setAttribute('aria-label', `Carte ${i + 1} sur ${cards.length} : touche pour la retourner`);
+    el.innerHTML = `<div class="flip-in">
+      <div class="face back"><img src="img/card-back.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+      <div class="face front">${cardHTML({ ...c, id: c.rider_id })}</div>
+    </div>`;
+    return el;
+  };
+
+  const refresh = () => {
+    const c = cards[idx], last = idx >= cards.length - 1;
+    $('#pkCount', ov).textContent = `${idx + 1} / ${cards.length}`;
+    dots.forEach((d, i) => { d.className = i < idx ? 'done' : i === idx ? 'cur' : ''; });
+    cap.textContent = revealed && PK_CAPTION ? `${c.name} · ${RARITY[c.rarity]?.label || ''}` : '';
+    hint2.textContent = !revealed
+      ? 'Touche la carte pour la retourner'
+      : last ? 'Balaie vers le haut ou vers le bas pour voir ton butin'
+             : 'Balaie vers le haut ou vers le bas pour la carte suivante';
+    nextBtn.hidden = !revealed;
+    nextBtn.textContent = last ? 'Voir mon butin ▼' : 'Carte suivante ▼';
+  };
+
+  const flipCurrent = () => {
+    if (revealed || busy) return;
+    const f = deck.lastElementChild;
+    if (!f) return;
+    revealed = true;
     f.classList.add('up');
-    flipped++;
-    const rar = f.dataset.rar;
-    if (rarityIdx(rar) >= 2) {                       // ultra, légendaire, mythique, holographique
+    const rar = cards[idx].rarity;
+    if (rarityIdx(rar) >= 2) {                         // ultra, légendaire, mythique, holographique
       ov.style.setProperty('--flash', PK_GLOW[rar] || '#fff');
       ov.classList.remove('rare-flash'); void ov.offsetWidth; ov.classList.add('rare-flash');
       f.classList.add('landed');
       pkSfx('chime');
       if (navigator.vibrate) navigator.vibrate(rarityIdx(rar) >= 3 ? [60, 40, 90] : 40);
     }
-    $('#pkCount', ov).textContent = flipped >= cards.length ? 'Booster terminé !' : `${flipped} / ${cards.length} cartes révélées`;
+    refresh();
   };
-  $$('.pk-card', ov).forEach(f => {
-    f.onclick = () => flipOne(f);
-    f.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flipOne(f); } };
-  });
-  $('#revAll', ov).onclick = () => $$('.pk-card', ov).forEach((f, i) => setTimeout(() => flipOne(f), i * 260));
-  $('#revClose', ov).onclick = close;
 
-  const showCards = () => {
+  const toSummary = () => {
+    stageOn = false;
+    ov.classList.remove('stage');
+    $('#pkCards', ov).hidden = true;
+    $('#pkSum', ov).hidden = false;
+  };
+
+  /* dir = 'up' ou 'down' : sens du balayage (la carte part dans ce sens, la suivante arrive de l'autre côté) */
+  const advance = dir => {
+    if (busy || !stageOn) return;
+    if (!revealed) { flipCurrent(); return; }          // un balayage sur une carte cachée la retourne d'abord
+    if (idx >= cards.length - 1) { toSummary(); return; }
+    busy = true;
+    const cur = deck.lastElementChild;
+    const nxt = mk(idx + 1);
+    cur.classList.remove('enter-up', 'enter-down');
+    cur.classList.add(dir === 'up' ? 'exit-up' : 'exit-down');
+    nxt.classList.add(dir === 'up' ? 'enter-up' : 'enter-down');
+    deck.append(nxt);
+    setTimeout(() => {
+      cur.remove();
+      idx++;
+      revealed = false;
+      busy = false;
+      refresh();
+    }, 430);
+  };
+
+  const startStage = () => {
     const pack = $('#pkPack', ov);
     if (pack) pack.remove();
     $('#pkCards', ov).hidden = false;
+    ov.classList.add('stage');
+    stageOn = true;
+    const first = mk(0);
+    first.classList.add('enter-up');
+    deck.append(first);
+    refresh();
   };
 
-  /* ----- Phase 1 : le booster à découper ----- */
-  if (!hasPack) { showCards(); return; }
+  /* Gestes : balayage haut / bas = carte suivante ; simple toucher = retourner */
+  let sx = 0, sy = 0, tracking = false;
+  ov.addEventListener('pointerdown', e => {
+    if (!stageOn || e.target.closest('button')) return;
+    tracking = true; sx = e.clientX; sy = e.clientY;
+  });
+  ov.addEventListener('pointerup', e => {
+    if (!stageOn || !tracking) return;
+    tracking = false;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx)) advance(dy < 0 ? 'up' : 'down');
+    else if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && e.target.closest('.pk-deck')) flipCurrent();
+  });
+  ov.addEventListener('pointercancel', () => { tracking = false; });
+  ov.addEventListener('wheel', e => {
+    if (!stageOn || Math.abs(e.deltaY) < 25 || Date.now() - lastWheel < 700) return;
+    lastWheel = Date.now();
+    advance(e.deltaY > 0 ? 'up' : 'down');
+  }, { passive: true });
+  nextBtn.onclick = () => advance('up');
+  $('#pkSkip', ov).onclick = toSummary;
 
+  /* Carte achetée seule (offre spéciale) : pas de booster, on commence directement par la carte */
+  if (!hasPack) { startStage(); return; }
+
+  /* ----- Phase 1 : le booster à découper ----- */
   const pkEl = $('#pkEl', ov), cut = $('#pkCut', ov), slice = $('#pkSlice', ov), handle = $('#pkHandle', ov), top = $('#pkTop', ov);
   if (img) { const t = new Image(); t.onload = () => pkEl.classList.add('has-img'); t.src = img; }
 
@@ -1212,8 +1309,8 @@ function showReveal(type, cards, title) {
     pkSfx('tear');
     if (navigator.vibrate) navigator.vibrate([30, 40, 60]);
     $('#pkHint', ov).textContent = '';
-    setTimeout(() => $('#pkPack', ov).classList.add('leave'), 650);
-    setTimeout(showCards, 1150);
+    setTimeout(() => { const p = $('#pkPack', ov); if (p) p.classList.add('leave'); }, 650);
+    setTimeout(startStage, 1150);
   };
   const auto = () => {
     if (torn) return;
@@ -1223,7 +1320,7 @@ function showReveal(type, cards, title) {
   const onMove = e => {
     const b = pkEl.getBoundingClientRect();
     const p = (e.clientX - b.left) / b.width;
-    if (p > prog) setProg(p);                         // la découpe ne recule jamais pendant le geste
+    if (p > prog) setProg(p);                          // la découpe ne recule jamais pendant le geste
     const t = Math.floor(prog * 8);
     if (t > tick) { tick = t; if (navigator.vibrate) navigator.vibrate(8); }
     if (prog >= .98) tear();
