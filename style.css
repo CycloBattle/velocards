@@ -762,3 +762,58 @@ code { background: #fff; border: 1px solid var(--line); border-radius: 4px; padd
   .pk, .pk-handle, .pk-sheen, .pk-cards .flip, .card.fa .fa-foil { animation: none !important; }
   .pk-cards .flip { opacity: 1; }
 }
+
+/* =====================================================================
+   CARTES « IMAGE SEULE » + REVEAL CARTE PAR CARTE
+   ===================================================================== */
+
+/* Carte image seule : plus aucun texte, ni numéro, ni drapeau, ni cadre intérieur */
+.card.fa.art-only .fa-info,
+.card.fa.art-only .bib,
+.card.fa.art-only .flag { display: none; }
+.card.fa.art-only::after { display: none; }
+
+/* Reveal : une seule carte à l'écran */
+.pk-overlay.stage { overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pk-cards { gap: .7rem; }
+.pk-bar { display: flex; width: min(420px, 92vw); justify-content: space-between; align-items: center; }
+.pk-count { font: 800 1.1rem var(--font-display); letter-spacing: .08em; color: #C9D3EA; }
+
+.pk-deck {
+  position: relative; aspect-ratio: 5 / 7;
+  width: max(160px, min(300px, 68vw, calc((100vh - 300px) * .714)));
+}
+.pk-deck .flip {
+  position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; animation: none;
+}
+.pk-deck .flip .card { height: 100%; }
+.pk-deck .flip.enter-up   { animation: pkInUp .42s cubic-bezier(.2,.8,.3,1) both; }
+.pk-deck .flip.enter-down { animation: pkInDown .42s cubic-bezier(.2,.8,.3,1) both; }
+.pk-deck .flip.exit-up    { animation: pkOutUp .4s ease-in forwards; pointer-events: none; }
+.pk-deck .flip.exit-down  { animation: pkOutDown .4s ease-in forwards; pointer-events: none; }
+@keyframes pkInUp   { from { transform: translateY(70%) scale(.85); opacity: 0; }  to { transform: none; opacity: 1; } }
+@keyframes pkInDown { from { transform: translateY(-70%) scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pkOutUp   { to { transform: translateY(-110%) rotate(-6deg); opacity: 0; } }
+@keyframes pkOutDown { to { transform: translateY(110%) rotate(6deg); opacity: 0; } }
+
+.pk-cap { font: 800 1.3rem var(--font-display); color: #fff; min-height: 1.6em; margin: 0; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.pk-dots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+.pk-dots i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.25); transition: all .2s; }
+.pk-dots i.done { background: rgba(255,255,255,.7); }
+.pk-dots i.cur { background: var(--yellow); transform: scale(1.5); }
+#pkNext { animation: pkBounce 1.2s ease-in-out infinite; }
+@keyframes pkBounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(5px); } }
+
+/* Écran final : toutes les cartes obtenues */
+.pk-sum { padding: 1rem 0; }
+.pk-sum-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 150px));
+  gap: 1rem; justify-content: center; width: 100%;
+}
+.pk-sum-item { display: grid; gap: .35rem; justify-items: center; }
+.pk-sum-item .card { width: 100%; }
+.pk-sum-item small { color: #C9D3EA; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  #pkNext, .pk-deck .flip.enter-up, .pk-deck .flip.enter-down { animation: none !important; }
+}
