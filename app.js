@@ -997,7 +997,7 @@ async function pageShop() {
             <button class="btn small" data-rates="${k}" title="${esc(ratesTitle(k))}">ℹ️ Probabilités</button>
             <button class="btn primary" data-open="${k}">Ouvrir pour ${coin(b.price)}</button>
           </div>
-        </article>
+        </article>`).join('')}</div></section>
 
     ${offers.length ? `<section class="shop-sec">
       <h2>Offres spéciales</h2>
