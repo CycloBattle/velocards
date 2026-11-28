@@ -19,7 +19,7 @@ const RARITY = {
   mythic:    { label: 'Mythique vintage',  value: 1500 },
 };
 const RARITY_ORDER = ['common', 'rare', 'ultra', 'legendary', 'mythic'];
-const RARITY_COLOR = { common: '#6B7785', rare: '#2C6BD8', ultra: '#7B3FD4', legendary: '#B86A00', mythic: '#6E4A2A' };
+const RARITY_COLOR = { common: '#9AA6B6', rare: '#5B9BFF', ultra: '#A56BFF', legendary: '#FFB020', mythic: '#E0A458', holographic: '#38E1FF' };
 const RECYCLE_RATE = 0.12;
 
 /* Barème des courses d'un jour : points de base selon la place réelle (1er au 30e), 0 au-delà */
@@ -231,6 +231,42 @@ const matchKey = n => String(n ?? '')
   .split(' ').filter(Boolean).sort().join(' ');
 const state = { uid: null, user: null, profile: null, unread: 0, dailyAvailable: false };
 let app; // conteneur <main>
+/* ---------- Identité visuelle : logo, icônes, police ---------- */
+const SITE_NAME = 'Vélocards';
+const LOGO_SRC = 'img/logo.png';     // ton logo (PNG ou SVG transparent, de préférence clair sur fond noir)
+const ICON_EXT = 'svg';              // format de tes icônes dans img/icons/ : 'svg' ou 'png'
+
+/* Police du nouveau design */
+(() => {
+  const l = document.createElement('link');
+  l.rel = 'stylesheet';
+  l.href = 'https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap';
+  document.head.append(l);
+})();
+
+/* Logo : image si elle existe, sinon le nom du site en texte */
+function logoHTML(cls = '') {
+  return `<span class="logo ${cls}"><img src="${LOGO_SRC}" alt="${esc(SITE_NAME)}" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="logo-text" hidden>${esc(SITE_NAME)}</span></span>`;
+}
+
+/* Icône du menu : retirée automatiquement si le fichier n'existe pas */
+const navIcon = k => `<img class="ico" src="img/icons/${k}.${ICON_EXT}" alt="" onerror="this.remove()">`;
+
+/* Pastille d'icône devant le titre de la page (seulement si l'icône existe) */
+function decorateTitle(key) {
+  const h = $('#app h1');
+  if (!h || h.querySelector('.h-ico')) return;
+  const im = new Image();
+  im.alt = '';
+  im.onload = () => {
+    if (!h.isConnected || h.querySelector('.h-ico')) return;
+    const box = document.createElement('span');
+    box.className = 'h-ico';
+    box.append(im);
+    h.prepend(box);
+  };
+  im.src = `img/icons/${key}.${ICON_EXT}`;
+}
 
 async function q(promise) {
   const { data, error } = await promise;
@@ -516,7 +552,7 @@ function uciInline(list) {
 function uciTileHTML(b) {
   const t = UCI_TYPES[b.badge_type] || UCI_TYPES.monthly_uci_leader;
   const annual = b.badge_type === 'annual_uci_champion';
-  return `<div class="badge-tile" style="${annual ? 'border-color:#B86A00;background:#FFF9D6' : ''}">
+  return `<div class="badge-tile" style="${annual ? 'border-color:#F25412;background:rgba(242,84,18,.12)' : ''}">
     <div class="bicon" style="background:${t.bg}">${uciIcon(b)}</div>
     <b>${esc(b.title)}</b>
     <span class="bgoal">${esc(t.label)} · ${b.points} pts</span>
@@ -652,8 +688,7 @@ function renderAuth(mode = 'login') {
   const login = mode === 'login';
   $('#root').innerHTML = `
   <div class="auth"><div class="auth-box">
-    <div class="auth-fan"><span></span><span></span><span></span><span></span></div>
-    <h1>Vélocards</h1>
+    <div class="auth-logo">${logoHTML('big')}</div>
     <p class="muted">Collectionne les coureurs, aligne ton équipe de ${TEAM_SIZE} avant chaque course et gagne des pièces selon les vraies performances.</p>
     <form id="authForm">
       <label>Pseudo<input name="u" autocomplete="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" title="3 à 20 caractères : lettres, chiffres ou _"></label>
@@ -699,15 +734,17 @@ function renderShell() {
   const p = state.profile;
   $('#root').innerHTML = `
     <header class="topbar">
-      <a class="brand" href="#/boutique">Vélo<small>cards</small></a>
-      <a class="wallet" id="wallet" href="#/portefeuille" title="Ton portefeuille"></a>
-      <a class="who" href="#/profil/${encodeURIComponent(p.username)}">${esc(p.username)}</a>
-      <button class="btn small" id="logout" style="color:#fff;border-color:#fff">Quitter</button>
+      <a class="brand" href="#/boutique" aria-label="${esc(SITE_NAME)} : accueil">${logoHTML()}</a>
+      <nav class="nav" id="nav" aria-label="Navigation principale">
+        ${NAV.map(([k, l]) => `<a href="#/${k}" data-r="${k}">${navIcon(k)}<span>${l}</span><span class="badge" data-badge="${k}" hidden></span></a>`).join('')}
+        ${p.is_admin ? `<a href="#/admin" data-r="admin">${navIcon('admin')}<span>Admin</span></a>` : ''}
+      </nav>
+      <div class="actions">
+        <a class="wallet" id="wallet" href="#/portefeuille" title="Ton portefeuille"></a>
+        <a class="who" href="#/profil/${encodeURIComponent(p.username)}">${esc(p.username)}</a>
+        <button class="btn small" id="logout" type="button">Quitter</button>
+      </div>
     </header>
-    <nav class="nav" id="nav">
-      ${NAV.map(([k, l]) => `<a href="#/${k}" data-r="${k}">${l}<span class="badge" data-badge="${k}" hidden></span></a>`).join('')}
-      ${p.is_admin ? `<a href="#/admin" data-r="admin">Admin</a>` : ''}
-    </nav>
     <main id="app"></main>`;
   app = $('#app');
   $('#logout').onclick = () => sb.auth.signOut();
@@ -741,8 +778,10 @@ async function route() {
   const key = ROUTES[name] ? name : 'boutique';
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === key));
   app.innerHTML = '<p class="muted">Chargement…</p>';
+  document.body.dataset.route = key;
   try { await ROUTES[key](...args.map(decodeURIComponent)); }
   catch (e) { console.error(e); app.innerHTML = `<p class="error">Erreur : ${esc(e.message || e)}</p>`; }
+  decorateTitle(key);
 }
 window.addEventListener('hashchange', route);
 
@@ -843,9 +882,9 @@ function showBoosterRates(type) {
       <thead><tr><th>Rareté</th><th class="num">Par booster (au moins 1)</th><th class="num">Par carte</th><th>Proportion par carte</th></tr></thead>
       <tbody>${rows.map(o => `<tr style="${o.pct === 0 ? 'opacity:.55' : ''}">
         <td><b style="color:${RARITY_COLOR[o.rarity]}">${esc(RARITY[o.rarity].label)}</b></td>
-        <td class="num" style="${o.pct > 0 ? 'background:#FFF9D6' : ''}"><b>${o.pct > 0 ? fmtPct(atLeastOne(o.pct)) : '0 %'}</b></td>
+        <td class="num" style="${o.pct > 0 ? 'background:rgba(242,84,18,.18)' : ''}"><b>${o.pct > 0 ? fmtPct(atLeastOne(o.pct)) : '0 %'}</b></td>
         <td class="num">${fmtPct2(o.pct)}</td>
-        <td style="min-width:120px"><span style="display:block;height:10px;background:#E4E8EC;border-radius:5px;overflow:hidden"><span style="display:block;height:100%;width:${Math.min(100, o.pct).toFixed(2)}%;background:${RARITY_COLOR[o.rarity]}"></span></span></td></tr>`).join('')}</tbody>
+        <td style="min-width:120px"><span style="display:block;height:10px;background:rgba(255,255,255,.12);border-radius:5px;overflow:hidden"><span style="display:block;height:100%;width:${Math.min(100, o.pct).toFixed(2)}%;background:${RARITY_COLOR[o.rarity]}"></span></span></td></tr>`).join('')}</tbody>
     </table></div>
     <p class="muted" style="margin:.8rem 0 0">Total par carte : ${fmtPct(total)}.${rates.common === 0 ? ' Une carte rare ou mieux est garantie à chaque tirage (aucune commune dans ce booster).' : ''}${rates.mythic > 0 ? ` Les cartes mythiques vintage sont très rares : environ ${fmtPct(atLeastOne(rates.mythic))} de chances d'en trouver une dans un booster.` : ''}</p>
     <div class="row"><button class="btn primary" data-x>Fermer</button></div>`, { wide: true });
@@ -950,13 +989,15 @@ async function pageShop() {
       <p class="sub">Toujours disponibles. Chaque booster contient ${BOOSTER_CARDS} cartes. Clique sur « ℹ️ Voir les probabilités » pour connaître ta chance exacte, par booster et par carte, pour chaque rareté.</p>
       <div class="boosters">${Object.entries(BOOSTERS).map(([k, b]) => `
         <article class="pack pack-${k}">
-          <div class="foil"><span>${b.name}</span><img src="img/boosters/${k}.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+          <span class="pack-tag">BOOSTER</span>
+          <h3 class="pack-title">${b.name}</h3>
           <p>${b.odds}</p>
-          <div class="btn-row">
-            <button class="btn small" data-rates="${k}" title="${esc(ratesTitle(k))}">ℹ️ Voir les probabilités</button>
+          <div class="foil"><span>${b.name}</span><img src="img/boosters/${k}.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+          <div class="pack-actions">
+            <button class="btn small" data-rates="${k}" title="${esc(ratesTitle(k))}">ℹ️ Probabilités</button>
             <button class="btn primary" data-open="${k}">Ouvrir pour ${coin(b.price)}</button>
           </div>
-        </article>`).join('')}</div></section>
+        </article>
 
     ${offers.length ? `<section class="shop-sec">
       <h2>Offres spéciales</h2>
