@@ -328,14 +328,39 @@ function RiderStatsBars(r, { compact = false } = {}) {
 /* ---------- Composant carte ----------
    Options : cls (classes CSS), attrs (attributs HTML), count (×N), noStats (sans jauges), badge (ex. « ✓ Possédée ») */
 function cardHTML(r, o = {}) {
-  return `<div class="card r-${r.rarity} ${o.cls || ''}" ${o.attrs || ''}>
+  if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
+  return `<div class="card fa r-${r.rarity} ${o.cls || ''}" ${o.attrs || ''}>
+    <div class="fa-art"><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
+    <span class="fa-foil" aria-hidden="true"></span>
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
+    <span class="flag">${flag(r.country)}</span>
     ${o.badge ? `<span class="own">${esc(o.badge)}</span>` : ''}
     ${o.count > 1 ? `<span class="count">×${o.count}</span>` : ''}
-    <div class="art"><span class="flag">${flag(r.country)}</span><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
-    <div class="meta"><strong class="nm">${esc(r.name)}</strong><span class="sp">${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''}</span><span class="rar">${RARITY[r.rarity].label}</span>${o.noStats ? '' : RiderStatsBars(r, { compact: true })}</div>
+    <div class="fa-info">
+      <span class="fa-rar">${RARITY[r.rarity].label}</span>
+      <strong class="nm">${esc(r.name)}</strong>
+      <span class="sp">${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''}</span>
+      ${o.noStats ? '' : RiderStatsBars(r, { compact: true })}
+    </div>
   </div>`;
 }
+
+/* Effet « carte brillante » : la lumière et l'inclinaison suivent le pointeur */
+document.addEventListener('pointermove', e => {
+  const c = e.target.closest ? e.target.closest('.card.fa, .card.coach') : null;
+  if (!c) return;
+  const b = c.getBoundingClientRect();
+  if (!b.width) return;
+  const x = (e.clientX - b.left) / b.width, y = (e.clientY - b.top) / b.height;
+  c.style.setProperty('--mx', (x * 100).toFixed(1) + '%');
+  c.style.setProperty('--my', (y * 100).toFixed(1) + '%');
+  c.style.setProperty('--rx', ((0.5 - y) * 12).toFixed(2) + 'deg');
+  c.style.setProperty('--ry', ((x - 0.5) * 14).toFixed(2) + 'deg');
+}, { passive: true });
+document.addEventListener('pointerout', e => {
+  const c = e.target.closest ? e.target.closest('.card.fa') : null;
+  if (c && !c.contains(e.relatedTarget)) ['--rx', '--ry'].forEach(p => c.style.removeProperty(p));
+});
 
 /* Fenêtre de détail d'un coureur : carte + jauges complètes.
    count = nombre d'exemplaires possédés ; owned = false pour signaler une carte non possédée. */
@@ -1013,29 +1038,212 @@ async function pageShop() {
   }
 }
 
-/* Animation d'ouverture : cartes face cachée à retourner.
-   type = booster permanent (bronze, silver, gold) ou libre ('eph', 'shop') avec un titre. */
+/* =====================================================================
+   OUVERTURE DES BOOSTERS (inspirée de Pokémon TCG Pocket)
+   1. le booster apparaît et flotte ; 2. on le découpe en glissant le ciseau
+   le long de la ligne pointillée ; 3. la languette s'arrache (éclair, étincelles,
+   son, vibration) ; 4. les cartes sont distribuées face cachée, avec une lueur
+   selon leur rareté ; 5. on les retourne une par une.
+   ===================================================================== */
+const PK_CUT = 15;        // hauteur de la ligne de découpe, en % du booster (à ajuster selon ton visuel)
+const PK_SOUND = true;    // mettre false pour couper les sons
+const PK_GLOW = { rare: '#2C6BD8', ultra: '#7B3FD4', legendary: '#FFB800', mythic: '#E0A458', holographic: '#38E1FF' };
+
+/* Points du bord dentelé de la découpe */
+function pkZigzag(cut = 15, steps = 18, amp = 1.1) {
+  const pts = [];
+  for (let i = 0; i <= steps; i++) pts.push([(i / steps * 100).toFixed(2), (cut + (i % 2 ? amp : -amp)).toFixed(2)]);
+  return pts;
+}
+
+/* Sons synthétisés (aucun fichier à ajouter) : 'tear' = déchirure, 'chime' = carte rare */
+function pkSfx(kind) {
+  if (!PK_SOUND) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ac = pkSfx.ac || (pkSfx.ac = new Ctx());
+    if (ac.state === 'suspended') ac.resume();
+    const t = ac.currentTime;
+    if (kind === 'tear') {
+      const len = Math.floor(ac.sampleRate * .35);
+      const buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = ac.createBufferSource(); src.buffer = buf;
+      const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 1800;
+      const g = ac.createGain();
+      g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(.001, t + .35);
+      src.connect(f); f.connect(g); g.connect(ac.destination); src.start(t);
+    } else {
+      [660, 880, 1320].forEach((fr, i) => {
+        const o = ac.createOscillator(), g = ac.createGain(), s = t + i * .07;
+        o.type = 'sine'; o.frequency.value = fr;
+        g.gain.setValueAtTime(.0001, s);
+        g.gain.exponentialRampToValueAtTime(.15, s + .02);
+        g.gain.exponentialRampToValueAtTime(.0001, s + .5);
+        o.connect(g); g.connect(ac.destination); o.start(s); o.stop(s + .55);
+      });
+    }
+  } catch (e) { /* pas de son : on continue */ }
+}
+
+/* type = 'bronze' | 'silver' | 'gold' | 'eph' (booster éphémère) | 'shop' (carte seule, sans booster) */
 function showReveal(type, cards, title) {
   cards = [...cards].sort((a, b) => rarityIdx(a.rarity) - rarityIdx(b.rarity)); // la meilleure en dernier
   const heading = title || BOOSTERS[type]?.name || 'Ouverture';
-  const m = openModal(`<div class="reveal">
-    <h2>${esc(heading)}</h2>
-    <p class="muted" style="text-align:center">Clique sur chaque carte pour la retourner.</p>
-    <div class="reveal-grid">${cards.map(c => `
-      <div class="flip" tabindex="0" role="button" aria-label="Retourner la carte">
-        <div class="flip-in"><div class="face back"><img src="img/card-back.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
-        <div class="face front">${cardHTML({ ...c, id: c.rider_id })}</div></div>
-      </div>`).join('')}</div>
-    <div class="row" style="justify-content:center">
-      <button class="btn" id="revAll">Tout révéler</button>
-      <button class="btn primary" id="revClose">Terminer</button>
-    </div></div>`, { wide: true });
-  $$('.flip', m.box).forEach(f => {
-    const go = () => f.classList.add('up');
-    f.onclick = go; f.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+  const hasPack = type !== 'shop';
+  const packType = BOOSTERS[type] ? type : 'eph';
+  const img = BOOSTERS[type] ? `img/boosters/${type}.png` : '';
+  const pts = pkZigzag(PK_CUT).map(([x, y]) => `${x}% ${y}%`);
+  const topClip = `polygon(0 0, 100% 0, ${[...pts].reverse().join(', ')})`;
+  const bodyClip = `polygon(${pts.join(', ')}, 100% 100%, 0 100%)`;
+
+  const ov = document.createElement('div');
+  ov.className = 'pk-overlay';
+  ov.setAttribute('role', 'dialog');
+  ov.setAttribute('aria-modal', 'true');
+  ov.setAttribute('aria-label', heading);
+  ov.innerHTML = `
+    ${hasPack ? `<section class="pk-phase" id="pkPack">
+      <h2 class="pk-title">${esc(heading)}</h2>
+      <p class="pk-hint" id="pkHint">Glisse le ciseau ✂ le long de la ligne pointillée pour découper le booster</p>
+      <div class="pk pk-${packType}" id="pkEl" style="--cut:${PK_CUT}%;${img ? `--pk-img:url('${img}')` : ''}">
+        <div class="pk-part pk-body" style="clip-path:${bodyClip}"></div>
+        <div class="pk-part pk-top" id="pkTop" style="clip-path:${topClip}"></div>
+        <span class="pk-name">${esc(heading)}</span>
+        <span class="pk-light" aria-hidden="true"></span>
+        <span class="pk-sheen" aria-hidden="true"></span>
+        <div class="pk-cut" id="pkCut">
+          <span class="pk-slice" id="pkSlice"></span>
+          <button class="pk-handle" id="pkHandle" type="button" aria-label="Découper le booster">✂</button>
+        </div>
+      </div>
+      <button class="btn" id="pkAuto" type="button">Ouvrir sans découper</button>
+    </section>` : ''}
+    <section class="pk-phase pk-cards" id="pkCards" ${hasPack ? 'hidden' : ''}>
+      <h2 class="pk-title">${esc(heading)}</h2>
+      <p class="pk-hint" id="pkCount">Touche chaque carte pour la retourner</p>
+      <div class="reveal-grid">${cards.map((c, i) => `
+        <div class="flip pk-card" style="--i:${i}" data-rar="${esc(c.rarity)}" tabindex="0" role="button" aria-label="Retourner la carte ${i + 1}">
+          <div class="flip-in">
+            <div class="face back"><img src="img/card-back.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+            <div class="face front">${cardHTML({ ...c, id: c.rider_id })}</div>
+          </div>
+        </div>`).join('')}</div>
+      <div class="row" style="justify-content:center">
+        <button class="btn" id="revAll" type="button">Tout révéler</button>
+        <button class="btn primary" id="revClose" type="button">Terminer</button>
+      </div>
+    </section>`;
+  document.body.append(ov);
+
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const close = () => { document.removeEventListener('keydown', onKey); ov.remove(); };
+  document.addEventListener('keydown', onKey);
+
+  /* ----- Phase 2 : les cartes ----- */
+  let flipped = 0;
+  const flipOne = f => {
+    if (f.classList.contains('up')) return;
+    f.classList.add('up');
+    flipped++;
+    const rar = f.dataset.rar;
+    if (rarityIdx(rar) >= 2) {                       // ultra, légendaire, mythique, holographique
+      ov.style.setProperty('--flash', PK_GLOW[rar] || '#fff');
+      ov.classList.remove('rare-flash'); void ov.offsetWidth; ov.classList.add('rare-flash');
+      f.classList.add('landed');
+      pkSfx('chime');
+      if (navigator.vibrate) navigator.vibrate(rarityIdx(rar) >= 3 ? [60, 40, 90] : 40);
+    }
+    $('#pkCount', ov).textContent = flipped >= cards.length ? 'Booster terminé !' : `${flipped} / ${cards.length} cartes révélées`;
+  };
+  $$('.pk-card', ov).forEach(f => {
+    f.onclick = () => flipOne(f);
+    f.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); flipOne(f); } };
   });
-  $('#revAll', m.box).onclick = () => $$('.flip', m.box).forEach((f, i) => setTimeout(() => f.classList.add('up'), i * 180));
-  $('#revClose', m.box).onclick = m.close;
+  $('#revAll', ov).onclick = () => $$('.pk-card', ov).forEach((f, i) => setTimeout(() => flipOne(f), i * 260));
+  $('#revClose', ov).onclick = close;
+
+  const showCards = () => {
+    const pack = $('#pkPack', ov);
+    if (pack) pack.remove();
+    $('#pkCards', ov).hidden = false;
+  };
+
+  /* ----- Phase 1 : le booster à découper ----- */
+  if (!hasPack) { showCards(); return; }
+
+  const pkEl = $('#pkEl', ov), cut = $('#pkCut', ov), slice = $('#pkSlice', ov), handle = $('#pkHandle', ov), top = $('#pkTop', ov);
+  if (img) { const t = new Image(); t.onload = () => pkEl.classList.add('has-img'); t.src = img; }
+
+  let torn = false, dragging = false, prog = 0, tick = 0;
+  const setProg = p => {
+    prog = Math.max(0, Math.min(1, p));
+    slice.style.width = (prog * 88) + '%';
+    handle.style.left = `calc(${6 + prog * 88}% - 18px)`;
+    top.style.transform = `rotate(${(-prog * 2.5).toFixed(2)}deg) translateY(${(-prog * 6).toFixed(1)}px)`;
+  };
+  const snapBack = () => {
+    pkEl.classList.add('snap'); setProg(0); tick = 0;
+    setTimeout(() => pkEl.classList.remove('snap'), 320);
+  };
+  const burst = () => {
+    for (let i = 0; i < 28; i++) {
+      const s = document.createElement('i');
+      s.className = 'pk-spark';
+      s.style.left = (8 + Math.random() * 84) + '%';
+      s.style.top = PK_CUT + '%';
+      s.style.setProperty('--dx', ((Math.random() * 2 - 1) * 190).toFixed(0) + 'px');
+      s.style.setProperty('--dy', (-(40 + Math.random() * 200)).toFixed(0) + 'px');
+      s.style.setProperty('--t', (0.7 + Math.random() * 0.7).toFixed(2) + 's');
+      s.addEventListener('animationend', () => s.remove());
+      pkEl.append(s);
+    }
+  };
+  const tear = () => {
+    if (torn) return;
+    torn = true; dragging = false;
+    pkEl.classList.remove('dragging');
+    setProg(1);
+    pkEl.classList.add('torn');
+    ov.classList.add('flash');
+    setTimeout(() => ov.classList.remove('flash'), 850);
+    burst();
+    pkSfx('tear');
+    if (navigator.vibrate) navigator.vibrate([30, 40, 60]);
+    $('#pkHint', ov).textContent = '';
+    setTimeout(() => $('#pkPack', ov).classList.add('leave'), 650);
+    setTimeout(showCards, 1150);
+  };
+  const auto = () => {
+    if (torn) return;
+    pkEl.classList.add('snap'); setProg(1);
+    setTimeout(() => { pkEl.classList.remove('snap'); tear(); }, 350);
+  };
+  const onMove = e => {
+    const b = pkEl.getBoundingClientRect();
+    const p = (e.clientX - b.left) / b.width;
+    if (p > prog) setProg(p);                         // la découpe ne recule jamais pendant le geste
+    const t = Math.floor(prog * 8);
+    if (t > tick) { tick = t; if (navigator.vibrate) navigator.vibrate(8); }
+    if (prog >= .98) tear();
+  };
+  cut.addEventListener('pointerdown', e => {
+    if (torn) return;
+    dragging = true; pkEl.classList.add('dragging');
+    try { cut.setPointerCapture(e.pointerId); } catch (err) { /* ignoré */ }
+    onMove(e);
+  });
+  cut.addEventListener('pointermove', e => { if (dragging) onMove(e); });
+  const end = () => {
+    if (!dragging) return;
+    dragging = false; pkEl.classList.remove('dragging');
+    if (prog >= .88) tear(); else snapBack();
+  };
+  cut.addEventListener('pointerup', end);
+  cut.addEventListener('pointercancel', end);
+  handle.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); auto(); } });
+  $('#pkAuto', ov).onclick = auto;
 }
 
 /* =====================================================================
