@@ -777,6 +777,7 @@ async function route() {
   const name = rawName === 'boosters' ? 'boutique' : rawName;   // anciens liens « Boosters »
   const key = ROUTES[name] ? name : 'boutique';
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === key));
+  $('#nav a.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
   app.innerHTML = '<p class="muted">Chargement…</p>';
   document.body.dataset.route = key;
   try { await ROUTES[key](...args.map(decodeURIComponent)); }
