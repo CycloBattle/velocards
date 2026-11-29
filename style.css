@@ -1113,3 +1113,10 @@ tr.me td { background: rgba(242,84,18,.14); }
 }
 .pk-overlay .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pk-dots i.cur { background: var(--accent); }
+
+/* Menu mobile : libellés toujours visibles, défilement horizontal */
+@media (max-width: 640px) {
+  .nav { justify-self: stretch; }
+  .nav a span:not(.badge) { display: inline; }
+  .nav a { padding: .5rem .85rem; font-size: .82rem; }
+}
