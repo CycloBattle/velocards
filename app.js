@@ -188,14 +188,17 @@ const slug = n => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
 const IMG_EXTS = ['jpg', 'png', 'webp'];
 /* Photo d'un coureur : image_url si renseignée, sinon img/riders/<nom-du-coureur>.jpg (puis .png, puis .webp) */
 window.imgFallback = img => {
+  if (img.dataset.vfb) { img.src = img.dataset.vfb; delete img.dataset.vfb; return; }   // image de variante absente : photo normale
   const i = +img.dataset.i + 1;
   if (!img.dataset.url && i < IMG_EXTS.length) { img.dataset.i = i; img.src = `img/riders/${img.dataset.slug}.${IMG_EXTS[i]}`; }
   else img.remove();
 };
 function riderImg(r, lazy = true) {
   const s = slug(r.name);
-  const src = r.image_url || `img/riders/${s}.${IMG_EXTS[0]}`;
-  return `<img src="${esc(src)}" alt="" ${lazy ? 'loading="lazy"' : ''} data-slug="${s}" data-i="0" ${r.image_url ? 'data-url="1"' : ''} onerror="imgFallback(this)">`;
+  const v = r.variant && r.variant !== 'standard' ? r.variant : '';
+  const base = r.image_url || `img/riders/${s}.${IMG_EXTS[0]}`;
+  const src = v ? (state.variantImg.get(`${v}:${r.id}`) || `img/variants/${v}/${s}.jpg`) : base;
+  return `<img src="${esc(src)}" alt="" ${lazy ? 'loading="lazy"' : ''} data-slug="${s}" data-i="0" ${r.image_url ? 'data-url="1"' : ''} ${v ? `data-vfb="${esc(base)}"` : ''} onerror="imgFallback(this)">`;
 }
 const initials = n => { const w = n.trim().split(/\s+/); return (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase(); };
 const rarityIdx = r => RARITY_ORDER.indexOf(r);
@@ -230,6 +233,27 @@ const matchKey = n => String(n ?? '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
   .split(' ').filter(Boolean).sort().join(' ');
 const state = { uid: null, user: null, profile: null, unread: 0, dailyAvailable: false };
+/* ---------- Variantes de cartes (Givré...) : tables card_variants et variant_cards ---------- */
+state.variants = new Map();      // clé -> { key, label, icon, color, description, is_active }
+state.variantImg = new Map();    // "variante:id coureur" -> image dédiée ('' = aucune)
+async function loadVariants() {
+  try {
+    const [vs, cs] = await Promise.all([
+      q(sb.from('card_variants').select('key,label,icon,color,description,is_active').order('created_at')),
+      fetchAll(() => sb.from('variant_cards').select('variant,rider_id,image_url').order('variant').order('rider_id')),
+    ]);
+    state.variants = new Map(vs.map(v => [v.key, v]));
+    state.variantImg = new Map(cs.map(c => [`${c.variant}:${c.rider_id}`, c.image_url || '']));
+  } catch (e) {                  // silencieux si migration_variants.sql n'est pas exécuté
+    state.variants = new Map();
+    state.variantImg = new Map();
+  }
+}
+/* Définition d'affichage de la variante d'une carte (null si carte standard) */
+const variantOf = c => (c && c.variant && c.variant !== 'standard'
+  ? (state.variants.get(c.variant) || { key: c.variant, label: c.variant, icon: '✨', color: '#7CD4FF' }) : null);
+/* Coureur « tel que possédé » : la carte d'un joueur avec sa variante (c = ligne user_cards avec riders) */
+const cardRider = c => (c.variant && c.variant !== 'standard' ? { ...c.riders, variant: c.variant } : c.riders);
 let app; // conteneur <main>
 /* ---------- Identité visuelle : logo, icônes, police ---------- */
 const SITE_NAME = 'Vélocards';
@@ -367,9 +391,11 @@ function RiderStatsBars(r, { compact = false } = {}) {
 const CARD_ART_ONLY = true;
 function cardHTML(r, o = {}) {
   if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
+  const v = variantOf(r);
   return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''} r-${r.rarity} ${o.cls || ''}" title="${esc(r.name)}" ${o.attrs || ''}>
     <div class="fa-art"><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
     <span class="fa-foil" aria-hidden="true"></span>
+    ${v ? `<span class="v-fx" aria-hidden="true"></span><span class="v-tag">${esc(v.icon)} ${esc(v.label)}</span>` : ''}
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
     <span class="flag">${flag(r.country)}</span>
     ${o.badge ? `<span class="own">${esc(o.badge)}</span>` : ''}
@@ -407,7 +433,7 @@ function showRiderDetail(r, count = 0, owned = null) {
       <div class="detail-card">${cardHTML(r, { noStats: true })}</div>
       <div class="detail-info">
         <h2>${esc(r.name)}</h2>
-        <p class="muted">${flag(r.country)} ${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''} · ${RARITY[r.rarity].label}</p>
+        <p class="muted">${flag(r.country)} ${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''} · ${RARITY[r.rarity].label}${variantOf(r) ? ' · ' + esc(variantOf(r).icon + ' ' + variantOf(r).label) : ''}</p>
         ${RiderStatsBars(r) || '<p class="muted">Compétences non renseignées.</p>'}
         ${count ? `<p class="muted" style="margin-top:.8rem">Exemplaires : ${count}</p>`
           : owned === false ? '<p class="muted" style="margin-top:.8rem">Tu ne possèdes pas encore cette carte.</p>' : ''}
@@ -499,7 +525,8 @@ function badgesGalleryHTML(badges, unlocked, ctx) {
     return `<div class="badge-tile ${at ? 'got' : 'locked'}">
       <div class="bicon">${badgeIcon(b)}</div>
       <b>${esc(b.title)}</b>
-      ${b.description ? `<span class="bgoal">${esc(b.description)}</span>` : ''}
+      ${b.description ? `<p>${esc(b.description)}</p>` : ''}
+      ${b.variant && state.variants.get(b.variant) ? `<span class="pill var-pill" style="--vc:${esc(state.variants.get(b.variant).color)}">${esc(state.variants.get(b.variant).icon)} Cartes ${esc(state.variants.get(b.variant).label)}</span>` : ''}
       <span class="bgoal">${esc(criteriaText(b))}</span>
       ${foot}</div>`;
   }).join('')}</div>`;
@@ -588,7 +615,7 @@ function favsReadonlyHTML(favs) {
 }
 
 /* ---------- Données partagées ---------- */
-const myCards = () => q(sb.from('user_cards').select('id,rider_id,acquired_at,riders(*)').eq('owner_id', state.uid));
+const myCards = () => q(sb.from('user_cards').select('id,rider_id,variant,acquired_at,riders(*)').eq('owner_id', state.uid).);
 
 /* Stock de boosters non ouverts (tableau { type, quantity }, trié comme BOOSTERS) */
 async function myBoosters() {
@@ -621,6 +648,25 @@ function groupByRider(cards) {
     if (!m.has(c.rider_id)) m.set(c.rider_id, { rider: c.riders, cards: [] });
     m.get(c.rider_id).cards.push(c);
   }
+  /* Les cartes à variante passent en premier : ce sont elles qu'on aligne et qu'on affiche en priorité */
+  const isVar = c => (c.variant && c.variant !== 'standard' ? 1 : 0);
+  m.forEach(g => {
+    g.cards.sort((a, b) => isVar(b) - isVar(a));
+    const vc = g.cards.find(isVar);
+    if (vc) g.rider = { ...g.rider, variant: vc.variant };
+  });
+  return [...m.values()];
+}
+
+/* Regroupement par coureur ET par variante (collection : « Pogačar » et « Pogačar Givré » sont deux entrées) */
+function groupByCard(cards) {
+  const m = new Map();
+  for (const c of cards) {
+    const v = c.variant && c.variant !== 'standard' ? c.variant : 'standard';
+    const k = `${c.rider_id}:${v}`;
+    if (!m.has(k)) m.set(k, { key: k, variant: v, rider: v === 'standard' ? c.riders : { ...c.riders, variant: v }, cards: [] });
+    m.get(k).cards.push(c);
+  }
   return [...m.values()];
 }
 
@@ -651,26 +697,28 @@ async function usernames(ids) {
 /* Grille de collection avec filtres (utilisée par « Collection » et « Profil »).
    Un clic sur une carte ouvre le détail avec les jauges complètes. */
 function mountCollection(target, cards) {
-  const groups = groupByRider(cards);
+  const groups = groupByCard(cards);
+  const varKeys = [...new Set(groups.map(g => g.variant).filter(v => v !== 'standard'))];
   target.innerHTML = `
     <div class="filters">
       <label>Rareté<select id="fr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}</select></label>
+      ${varKeys.length ? `<label>Variante<select id="fv"><option value="">Toutes</option><option value="standard">Standard</option>${varKeys.map(k => `<option value="${esc(k)}">${esc(variantOf({ variant: k }).icon + ' ' + variantOf({ variant: k }).label)}</option>`).join('')}</select></label>` : ''}
       <label>Recherche<input id="fq" placeholder="Nom du coureur"></label>
       <label>Tri<select id="fs"><option value="rar">Rareté</option><option value="name">Nom</option><option value="recent">Plus récentes</option></select></label>
     </div>
     <div class="cards" id="grid"></div>`;
   const draw = () => {
-    const fr = $('#fr', target).value, fq = $('#fq', target).value.toLowerCase(), fs = $('#fs', target).value;
-    let list = groups.filter(g => (!fr || g.rider.rarity === fr) && g.rider.name.toLowerCase().includes(fq));
+    const fr = $('#fr', target).value, fv = $('#fv', target)?.value || '', fq = $('#fq', target).value.toLowerCase(), fs = $('#fs', target).value;
+    const list = groups.filter(g => (!fr || g.rider.rarity === fr) && (!fv || g.variant === fv) && g.rider.name.toLowerCase().includes(fq));
     list.sort((a, b) => fs === 'name' ? a.rider.name.localeCompare(b.rider.name)
       : fs === 'recent' ? Math.max(...b.cards.map(c => +new Date(c.acquired_at))) - Math.max(...a.cards.map(c => +new Date(c.acquired_at)))
-      : rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity) || a.rider.name.localeCompare(b.rider.name));
+      : rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity) || (b.variant !== 'standard') - (a.variant !== 'standard') || a.rider.name.localeCompare(b.rider.name));
     $('#grid', target).innerHTML = list.length
-      ? list.map(g => `<div class="card-wrap">${cardHTML(g.rider, { count: g.cards.length, cls: 'pick', attrs: `data-rid="${g.rider.id}" tabindex="0"` })}</div>`).join('')
+      ? list.map(g => `<div class="card-wrap">${cardHTML(g.rider, { count: g.cards.length, cls: 'pick', attrs: `data-gk="${esc(g.key)}" tabindex="0"` })}</div>`).join('')
       : `<p class="muted">Aucune carte ne correspond.</p>`;
     $$('#grid .card', target).forEach(c => {
       const open = () => {
-        const g = groups.find(x => x.rider.id === +c.dataset.rid);
+        const g = groups.find(x => x.key === c.dataset.gk);
         if (g) showRiderDetail(g.rider, g.cards.length);
       };
       c.onclick = open;
@@ -725,7 +773,7 @@ function renderAuth(mode = 'login') {
    COQUE + ROUTEUR
    ===================================================================== */
 const NAV = [
-  ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
+  ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['variantes', 'Variantes'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
   ['transferts', 'Transferts'], ['messages', 'Messagerie'], ['portefeuille', 'Portefeuille'],
   ['classement', 'Classement UCI'],
 ];
@@ -767,7 +815,7 @@ async function refreshProfile() {
 }
 
 const ROUTES = {
-  boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
+  boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, variantes: pageVariants, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
   messages: pageMessages, portefeuille: pageWallet, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
 };
 
@@ -795,6 +843,7 @@ async function handleSession(session) {
     try { await sb.rpc('check_my_badges'); } catch (e) { /* badges non installés : on continue */ }
     await refreshProfile();
     await refreshDaily();
+    await loadVariants();
     renderShell();
     route();
   } catch (e) {
@@ -1134,7 +1183,8 @@ function pkSfx(kind) {
 
 /* type = 'bronze' | 'silver' | 'gold' | 'eph' (booster éphémère) | 'shop' (carte seule, sans booster) */
 function showReveal(type, cards, title) {
-  cards = [...cards].sort((a, b) => rarityIdx(a.rarity) - rarityIdx(b.rarity)); // les plus rares à la fin
+  const rank = c => rarityIdx(c.rarity) + (c.variant && c.variant !== 'standard' ? 10 : 0);
+  cards = [...cards].sort((a, b) => rank(a) - rank(b)); // les plus rares et les variantes à la fin
   const heading = title || BOOSTERS[type]?.name || 'Ouverture';
   const hasPack = type !== 'shop';
   const packType = BOOSTERS[type] ? type : 'eph';
@@ -1235,9 +1285,9 @@ function showReveal(type, cards, title) {
     if (!f) return;
     revealed = true;
     f.classList.add('up');
-    const rar = cards[idx].rarity;
-    if (rarityIdx(rar) >= 2) {                         // ultra, légendaire, mythique, holographique
-      ov.style.setProperty('--flash', PK_GLOW[rar] || '#fff');
+    const rar = cards[idx].rarity, vv = variantOf(cards[idx]);
+    if (rarityIdx(rar) >= 2 || vv) {                         // ultra, légendaire, mythique, holographique
+      ov.style.setProperty('--flash', (vv && vv.color) || PK_GLOW[rar] || '#fff');
       ov.classList.remove('rare-flash'); void ov.offsetWidth; ov.classList.add('rare-flash');
       f.classList.add('landed');
       pkSfx('chime');
@@ -2151,7 +2201,7 @@ async function pageTransfers(tab = 'marche') {
 
 async function tabMarket(box) {
   const rows = await q(sb.from('listings')
-    .select('id,price,seller_id,card_id,user_cards(rider_id,riders(*))')
+    .select('id,price,seller_id,card_id,user_cards(rider_id,variant,riders(*))')
     .eq('status', 'active').order('created_at', { ascending: false }));
   const names = await usernames(rows.map(r => r.seller_id));
   box.innerHTML = `<p class="lead">Achète au prix demandé, ou propose moins : le vendeur accepte ou refuse dans sa messagerie.</p>
@@ -2686,6 +2736,7 @@ function parsePastedResults(text) {
 const adminTabs = tab => `<div class="tabs">
   <a href="#/admin/general" class="${tab === 'general' ? 'on' : ''}">Général</a>
   <a href="#/admin/boutique" class="${tab === 'boutique' ? 'on' : ''}">Boutique</a>
+  <a href="#/admin/variantes" class="${tab === 'variantes' ? 'on' : ''}">Variantes</a>
   <a href="#/admin/badges" class="${tab === 'badges' ? 'on' : ''}">Badges</a></div>`;
 
 /* =====================================================================
@@ -2926,6 +2977,7 @@ async function adminBadges() {
    ADMIN > BOUTIQUE : cartes en vente directe et boosters éphémères
    ===================================================================== */
 async function adminShop() {
+  await loadVariants();
   let ridersAll, offers, ephs;
   try {
     [ridersAll, offers, ephs] = await Promise.all([
@@ -3116,6 +3168,11 @@ async function adminShop() {
           <label>Nombre de cartes (1 à 10)<input name="cards" type="number" min="1" max="10" step="1" required value="${comp.cards || 5}"></label>
           <label>Visuel (URL https:// ou chemin img/...)<input name="image" maxlength="500" placeholder="https://... ou img/shop/mon-booster.png" value="${esc(b?.image_url || '')}"></label>
         </div>
+                <div class="formgrid">
+          <label>Variante des cartes (optionnel)<select name="variant"><option value="">Aucune</option>${[...state.variants.values()].filter(v => v.is_active || v.key === b?.variant).map(v => `<option value="${esc(v.key)}" ${b?.variant === v.key ? 'selected' : ''}>${esc(v.icon)} ${esc(v.label)}</option>`).join('')}</select></label>
+          <label>Chance de variante par carte (%)<input name="vpct" type="number" min="0" max="100" step="0.5" value="${b?.variant_pct ?? 100}"></label>
+        </div>
+        <p class="muted" style="margin:0">Avec une variante : si le pool est vide, seuls les coureurs de la variante peuvent sortir. Chaque carte tirée a cette chance d'être en version variante (100 % = toutes).</p>
         <label>Description (500 caractères maximum)<textarea name="desc" maxlength="500" style="min-height:70px">${esc(b?.description || '')}</textarea></label>
 
         <fieldset class="stats-edit weights"><legend>Probabilités par rareté (poids relatifs, par carte)</legend>
@@ -3224,6 +3281,8 @@ async function adminShop() {
         start_date: start.toISOString(),
         end_date: end.toISOString(),
         composition_json: composition,
+        variant: f.elements['variant'].value || null,
+        variant_pct: f.elements['variant'].value ? Math.min(100, Math.max(0, Number(f.elements['vpct'].value) || 0)) : 0,
         is_active: b ? b.is_active : true,
       };
       const btn = $('[type="submit"]', f); btn.disabled = true;
@@ -3268,6 +3327,7 @@ async function pageAdmin(tab = 'general') {
   if (!state.profile.is_admin) { app.innerHTML = '<p class="error">Accès réservé.</p>'; return; }
   if (tab === 'boutique') return adminShop();
   if (tab === 'badges') return adminBadges();
+  if (tab === 'variantes') return adminVariants();
 
   const [races, ridersInit, playersInit] = await Promise.all([
     q(sb.from('races').select('*').eq('status', 'upcoming').order('start_at')),
@@ -3738,4 +3798,273 @@ async function pageAdmin(tab = 'general') {
     const r = await rpc('post_news', { p_title: t, p_body: $('#nb').value.trim() });
     if (r.ok) { toast('Actualité publiée.', 'ok'); $('#nt').value = ''; $('#nb').value = ''; }
   };
+}
+
+/* =====================================================================
+   PAGE : VARIANTES (collections spéciales : Givré, ...)
+   Route : #/variantes (liste) ou #/variantes/<clé> (collection d'une variante)
+   ===================================================================== */
+async function pageVariants(key) {
+  await loadVariants();
+  const mine = await fetchAll(() => sb.from('user_cards').select('id,rider_id,variant').eq('owner_id', state.uid).neq('variant', 'standard').order('id'));
+  const owned = new Map();                                  // "variante:id coureur" -> exemplaires
+  mine.forEach(c => { const k = `${c.variant}:${c.rider_id}`; owned.set(k, (owned.get(k) || 0) + 1); });
+  const sets = new Map();                                   // variante -> [id coureurs]
+  state.variantImg.forEach((_, k) => { const [v, id] = k.split(':'); if (!sets.has(v)) sets.set(v, []); sets.get(v).push(+id); });
+  const hasOwned = k => [...owned.keys()].some(x => x.startsWith(k + ':'));
+
+  if (!key) {
+    const list = [...state.variants.values()].filter(v => v.is_active || hasOwned(v.key));
+    app.innerHTML = `<h1>Variantes</h1>
+      <p class="lead">Des versions spéciales de tes coureurs, disponibles uniquement dans des boosters à durée limitée. Chaque variante a sa propre collection.</p>
+      ${list.length ? `<div class="album-tiles">${list.map(v => {
+        const ids = sets.get(v.key) || [];
+        const got = ids.filter(id => owned.has(`${v.key}:${id}`)).length;
+        const pct = ids.length ? Math.round((got / ids.length) * 100) : 0;
+        return `<a class="team-tile var-tile ${ids.length && got === ids.length ? 'complete' : ''}" style="--vc:${esc(v.color)}" href="#/variantes/${encodeURIComponent(v.key)}">
+          <h3>${esc(v.icon)} ${esc(v.label)}${ids.length && got === ids.length ? ' ✓' : ''}</h3>
+          <span class="muted">${got}/${ids.length} cartes - ${pct} %</span>
+          <div class="prog"><span style="width:${pct}%"></span></div>
+          ${v.description ? `<span class="muted">${esc(v.description)}</span>` : ''}
+        </a>`;
+      }).join('')}</div>` : '<div class="panel"><p>Aucune variante pour le moment. Elles arrivent avec les boosters à durée limitée : surveille la Boutique !</p></div>'}`;
+    return;
+  }
+
+  const v = state.variants.get(key);
+  if (!v) { app.innerHTML = '<p><a href="#/variantes">← Toutes les variantes</a></p><p class="error">Variante introuvable.</p>'; return; }
+  const ids = new Set(sets.get(key) || []);
+  const riders = (await fetchAll(() => sb.from('riders').select('*').order('name').order('id'))).filter(r => ids.has(r.id));
+  riders.sort((a, b) => rarityIdx(b.rarity) - rarityIdx(a.rarity) || a.name.localeCompare(b.name));
+  const got = riders.filter(r => owned.has(`${key}:${r.id}`)).length;
+  const pct = riders.length ? Math.round((got / riders.length) * 100) : 0;
+  app.innerHTML = `<p><a href="#/variantes">← Toutes les variantes</a></p>
+    <h1><span style="color:${esc(v.color)}">${esc(v.icon)} ${esc(v.label)}</span></h1>
+    ${v.description ? `<p class="lead">${esc(v.description)}</p>` : ''}
+    <div class="panel showcase-head">
+      <div class="stat"><b>${got}/${riders.length}</b><span>cartes ${esc(v.label.toLowerCase())} - ${pct} %</span></div>
+      <div class="grow"><div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div></div>
+    </div>
+    <div class="filters">
+      <label>Recherche<input id="vq" placeholder="Nom du coureur"></label>
+      <label>Afficher<select id="vf"><option value="">Toutes</option><option value="got">Possédées</option><option value="miss">Manquantes</option></select></label>
+    </div>
+    <div class="cards" id="vgrid"></div>`;
+  const draw = () => {
+    const fq = nameKey($('#vq').value), ff = $('#vf').value;
+    const list = riders.filter(r => (!fq || nameKey(r.name).includes(fq))
+      && (ff === 'got' ? owned.has(`${key}:${r.id}`) : ff === 'miss' ? !owned.has(`${key}:${r.id}`) : true));
+    $('#vgrid').innerHTML = list.length ? list.map(r => {
+      const n = owned.get(`${key}:${r.id}`) || 0;
+      return `<div class="card-wrap">${cardHTML({ ...r, variant: key }, { cls: 'pick ' + (n ? '' : 'unowned'), attrs: `data-rid="${r.id}" tabindex="0"`, count: n, badge: n ? '✓ Possédée' : '' })}</div>`;
+    }).join('') : '<p class="muted">Aucune carte ne correspond.</p>';
+  };
+  const open = el => {
+    const c = el.closest('[data-rid]');
+    if (!c) return;
+    const r = riders.find(x => x.id === +c.dataset.rid);
+    if (!r) return;
+    const n = owned.get(`${key}:${r.id}`) || 0;
+    showRiderDetail({ ...r, variant: key }, n, n > 0);
+  };
+  $('#vq').oninput = draw; $('#vf').oninput = draw;
+  $('#vgrid').onclick = e => open(e.target);
+  $('#vgrid').onkeydown = e => { if (e.key === 'Enter') open(e.target); };
+  draw();
+}
+
+/* =====================================================================
+   ADMIN > VARIANTES : créer une variante et choisir les coureurs qui en font partie
+   ===================================================================== */
+async function adminVariants() {
+  let vars, ridersAll, setRows;
+  const loadAll = () => Promise.all([
+    q(sb.from('card_variants').select('*').order('created_at')),
+    fetchAll(() => sb.from('variant_cards').select('variant,rider_id').order('variant').order('rider_id')),
+  ]);
+  try {
+    ridersAll = await fetchAll(() => sb.from('riders').select('id,name,rarity,team,country').order('name').order('id'));
+    [vars, setRows] = await loadAll();
+  } catch (e) {
+    app.innerHTML = `<h1>Administration</h1>${adminTabs('variantes')}
+      <div class="panel"><b class="error">Tables des variantes introuvables.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_variants.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
+    return;
+  }
+  const ridersById = new Map(ridersAll.map(r => [r.id, r]));
+  const sets = new Map(), circ = new Map();
+  const buildSets = () => {
+    sets.clear();
+    setRows.forEach(s => { if (!sets.has(s.variant)) sets.set(s.variant, new Set()); sets.get(s.variant).add(s.rider_id); });
+  };
+  const countCirc = () => Promise.all(vars.map(async v => {
+    const { count } = await sb.from('user_cards').select('id', { count: 'exact', head: true }).eq('variant', v.key);
+    circ.set(v.key, count || 0);
+  }));
+  buildSets();
+  await countCirc();
+
+  app.innerHTML = `<h1>Administration</h1>${adminTabs('variantes')}
+    <div class="panel"><h2>Variantes de cartes</h2>
+      <p class="muted">Une variante (Givré, par exemple) est une version spéciale de certains coureurs. Elle n'est obtenue que dans les boosters éphémères configurés avec cette variante : crée-la ici, choisis ses coureurs, puis crée le booster dans l'onglet Boutique.</p>
+      <p><button class="btn primary" id="vNew">Créer une variante</button></p>
+      <div class="table-wrap"><table><thead><tr><th>Variante</th><th class="num">Coureurs</th><th class="num">Cartes en circulation</th><th>Statut</th><th></th></tr></thead>
+        <tbody id="vbody"></tbody></table></div></div>`;
+
+  const draw = () => {
+    $('#vbody').innerHTML = vars.length ? vars.map(v => `<tr>
+        <td><span style="font-size:1.3rem">${esc(v.icon)}</span> <b style="color:${esc(v.color)}">${esc(v.label)}</b><br><span class="muted"><code>${esc(v.key)}</code></span></td>
+        <td class="num">${(sets.get(v.key) || new Set()).size}</td>
+        <td class="num">${circ.get(v.key) || 0}</td>
+        <td><span class="pill ${v.is_active ? 'open' : ''}">${v.is_active ? 'Active' : 'Désactivée'}</span></td>
+        <td class="act">
+          <button class="btn small" data-vriders="${esc(v.key)}">Coureurs</button>
+          <button class="btn small" data-vedit="${esc(v.key)}">Éditer</button>
+          <button class="btn small" data-vtoggle="${esc(v.key)}">${v.is_active ? 'Désactiver' : 'Activer'}</button>
+          <button class="btn small danger" data-vdel="${esc(v.key)}">Supprimer</button></td></tr>`).join('')
+      : '<tr><td colspan="5" class="muted">Aucune variante pour le moment.</td></tr>';
+  };
+  const reload = async () => {
+    [vars, setRows] = await loadAll();
+    buildSets();
+    await countCirc();
+    draw();
+    loadVariants();
+  };
+
+  /* Création / édition d'une variante (v = null pour une création) */
+  const editVariant = v => {
+    const m = openModal(`<h3>${v ? 'Modifier' : 'Créer'} une variante</h3>
+      <form id="vf" class="rform">
+        <label>Identifiant (minuscules, chiffres ou _ ; non modifiable ensuite)<input name="key" required maxlength="20" pattern="[a-z0-9_]{2,20}" value="${esc(v?.key || '')}" ${v ? 'readonly' : ''} placeholder="frost"></label>
+        <label>Nom affiché<input name="label" required maxlength="40" value="${esc(v?.label || '')}" placeholder="Givré"></label>
+        <div class="formgrid">
+          <label>Icône (emoji)<input name="icon" maxlength="8" value="${esc(v?.icon || '✨')}"></label>
+          <label>Couleur<input name="color" type="color" value="${esc(v?.color || '#7CD4FF')}"></label>
+        </div>
+        <label>Description (300 caractères maximum)<textarea name="desc" maxlength="300" style="min-height:60px">${esc(v?.description || '')}</textarea></label>
+        <p id="verr" class="error" role="alert"></p>
+        <div class="row"><button type="button" class="btn" data-x>Annuler</button><button type="submit" class="btn primary">${v ? 'Enregistrer' : 'Créer'}</button></div>
+      </form>`);
+    const f = $('#vf', m.box);
+    $('[data-x]', m.box).onclick = m.close;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const err = $('#verr', m.box); err.textContent = '';
+      const k = f.elements['key'].value.trim();
+      if (!/^[a-z0-9_]{2,20}$/.test(k) || k === 'standard') { err.textContent = 'Identifiant invalide (2 à 20 caractères : a-z, 0-9, _).'; return; }
+      const label = f.elements['label'].value.trim();
+      if (!label) { err.textContent = 'Le nom est obligatoire.'; return; }
+      const payload = {
+        label,
+        icon: f.elements['icon'].value.trim() || '✨',
+        color: f.elements['color'].value,
+        description: f.elements['desc'].value.trim(),
+      };
+      const btn = $('[type="submit"]', f); btn.disabled = true;
+      const { error } = v
+        ? await sb.from('card_variants').update(payload).eq('key', v.key)
+        : await sb.from('card_variants').insert({ key: k, ...payload });
+      btn.disabled = false;
+      if (error) { err.textContent = /duplicate|unique/i.test(error.message) ? 'Cet identifiant existe déjà.' : error.message; return; }
+      m.close();
+      toast(v ? 'Variante modifiée.' : 'Variante créée : ajoute maintenant ses coureurs.', 'ok');
+      reload();
+    };
+  };
+
+  /* Choix des coureurs d'une variante */
+  const manageRiders = v => {
+    const cur = new Set(sets.get(v.key) || []);
+    const orig = new Set(cur);
+    const m = openModal(`<h3>Coureurs : ${esc(v.icon)} ${esc(v.label)}</h3>
+      <p class="muted">Ces coureurs existeront en version « ${esc(v.label)} ». Pour une image dédiée, dépose-la dans <code>img/variants/${esc(v.key)}/nom-du-coureur.jpg</code> (même nom de fichier que la photo normale). Sans image dédiée, la photo normale reçoit l'effet de la variante.</p>
+      <label>Rechercher un coureur (nom ou équipe)<input id="vq2" placeholder="Ex. Pogačar ou UAE" autocomplete="off"></label>
+      <select id="vlist" multiple size="7" style="width:100%;margin-top:.4rem" aria-label="Coureurs disponibles"></select>
+      <div class="btnrow">
+        <button type="button" class="btn small" id="vadd">Ajouter la sélection</button>
+        <button type="button" class="btn small" id="vaddall">Ajouter tous les résultats de la recherche</button>
+        <button type="button" class="btn small danger" id="vclear">Tout retirer</button>
+      </div>
+      <p class="muted" id="vcount" style="margin:0 0 .4rem"></p>
+      <div class="chips" id="vchips"></div>
+      <p id="verr2" class="error" role="alert"></p>
+      <div class="row"><button type="button" class="btn" data-x>Annuler</button><button type="button" class="btn primary" id="vsave">Enregistrer</button></div>`, { wide: true });
+    const filtered = () => {
+      const fq = nameKey($('#vq2', m.box).value);
+      return ridersAll.filter(r => !cur.has(r.id) && (!fq || nameKey(r.name).includes(fq) || nameKey(r.team).includes(fq)));
+    };
+    const drawSet = () => {
+      const list = filtered();
+      $('#vlist', m.box).innerHTML = list.length
+        ? list.slice(0, 300).map(r => `<option value="${r.id}">${esc(r.name)} · ${RARITY[r.rarity].label}${r.team ? ' · ' + esc(r.team) : ''}</option>`).join('')
+        : '<option value="" disabled>Aucun coureur ne correspond</option>';
+      $('#vcount', m.box).textContent = `${cur.size} coureur${cur.size > 1 ? 's' : ''} dans la variante.`;
+      const ids = [...cur];
+      $('#vchips', m.box).innerHTML = ids.slice(0, 120).map(id => {
+        const r = ridersById.get(id);
+        return `<span class="chip">${esc(r ? r.name : '#' + id)}<button type="button" data-rm="${id}" aria-label="Retirer">×</button></span>`;
+      }).join('') + (ids.length > 120 ? `<span class="muted">… et ${ids.length - 120} autre(s)</span>` : '');
+    };
+    drawSet();
+    $('#vq2', m.box).oninput = drawSet;
+    $('#vadd', m.box).onclick = () => { [...$('#vlist', m.box).selectedOptions].forEach(o => { if (o.value) cur.add(+o.value); }); drawSet(); };
+    $('#vaddall', m.box).onclick = () => {
+      if (!$('#vq2', m.box).value.trim()) return toast('Tape d\'abord une recherche (nom ou équipe) avant d\'ajouter tous les résultats.', 'error');
+      filtered().forEach(r => cur.add(r.id));
+      drawSet();
+    };
+    $('#vclear', m.box).onclick = () => { cur.clear(); drawSet(); };
+    $('#vchips', m.box).onclick = e => {
+      const rm = e.target.closest('[data-rm]');
+      if (!rm) return;
+      cur.delete(+rm.dataset.rm);
+      drawSet();
+    };
+    $('[data-x]', m.box).onclick = m.close;
+    $('#vsave', m.box).onclick = async () => {
+      const err = $('#verr2', m.box); err.textContent = '';
+      const toAdd = [...cur].filter(id => !orig.has(id)), toDel = [...orig].filter(id => !cur.has(id));
+      const btn = $('#vsave', m.box); btn.disabled = true;
+      for (let i = 0; i < toAdd.length; i += 500) {
+        const rows = toAdd.slice(i, i + 500).map(id => ({ variant: v.key, rider_id: id }));
+        const { error } = await sb.from('variant_cards').insert(rows);
+        if (error) { btn.disabled = false; err.textContent = error.message; return; }
+      }
+      for (let i = 0; i < toDel.length; i += 200) {
+        const { error } = await sb.from('variant_cards').delete().eq('variant', v.key).in('rider_id', toDel.slice(i, i + 200));
+        if (error) { btn.disabled = false; err.textContent = error.message; return; }
+      }
+      btn.disabled = false;
+      m.close();
+      toast(`Variante mise à jour : ${toAdd.length} ajouté(s), ${toDel.length} retiré(s).`, 'ok');
+      reload();
+    };
+  };
+
+  $('#vNew').onclick = () => editVariant(null);
+  $('#vbody').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const k = btn.dataset.vedit || btn.dataset.vriders || btn.dataset.vtoggle || btn.dataset.vdel;
+    const v = vars.find(x => x.key === k);
+    if (!v) return;
+    if (btn.dataset.vedit) return editVariant(v);
+    if (btn.dataset.vriders) return manageRiders(v);
+    if (btn.dataset.vtoggle) {
+      const { error } = await sb.from('card_variants').update({ is_active: !v.is_active }).eq('key', v.key);
+      if (error) return toast(error.message, 'error');
+      toast(v.is_active ? 'Variante désactivée : plus aucun booster ne peut la donner.' : 'Variante activée.', 'ok');
+      return reload();
+    }
+    if (btn.dataset.vdel) {
+      const n = circ.get(v.key) || 0;
+      if (!await confirmBox(`Supprimer la variante « ${v.label} » et sa liste de coureurs ?${n ? ` ${n} carte${n > 1 ? 's' : ''} déjà obtenue${n > 1 ? 's' : ''} par des joueurs resteront dans leur collection.` : ''}`, 'Supprimer')) return;
+      const { error } = await sb.from('card_variants').delete().eq('key', v.key);
+      if (error) return toast(error.message, 'error');
+      toast('Variante supprimée.', 'ok');
+      reload();
+    }
+  };
+  draw();
 }
