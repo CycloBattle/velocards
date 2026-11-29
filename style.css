@@ -1120,3 +1120,37 @@ tr.me td { background: rgba(242,84,18,.14); }
   .nav a span:not(.badge) { display: inline; }
   .nav a { padding: .5rem .85rem; font-size: .82rem; }
 }
+
+/* =====================================================================
+   VARIANTES DE CARTES (Givré, ...)
+   ===================================================================== */
+.card.fa.has-variant { border-color: var(--vc); box-shadow: 0 0 0 2px var(--vc), 0 8px 24px color-mix(in srgb, var(--vc) 45%, transparent); }
+.card.fa .v-fx {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; mix-blend-mode: screen;
+  background:
+    radial-gradient(circle at 20% 15%, rgba(255,255,255,.75) 0 2px, transparent 3px),
+    radial-gradient(circle at 75% 30%, rgba(255,255,255,.65) 0 1.5px, transparent 3px),
+    radial-gradient(circle at 40% 60%, rgba(255,255,255,.6) 0 2px, transparent 3px),
+    radial-gradient(circle at 85% 75%, rgba(255,255,255,.7) 0 1.5px, transparent 3px),
+    radial-gradient(circle at 15% 85%, rgba(255,255,255,.55) 0 2px, transparent 3px),
+    linear-gradient(160deg, color-mix(in srgb, var(--vc) 38%, transparent), transparent 45%, color-mix(in srgb, var(--vc) 30%, transparent));
+  animation: vTwinkle 3.2s ease-in-out infinite alternate;
+}
+@keyframes vTwinkle { from { opacity: .55; filter: brightness(1); } to { opacity: 1; filter: brightness(1.25); } }
+.card.fa.has-variant .fa-art img { filter: saturate(.9) brightness(1.05) contrast(1.05); }
+.card.fa[data-variant="frost"] .fa-art img { filter: saturate(.75) hue-rotate(-8deg) brightness(1.1) contrast(1.05); }
+.card.fa[data-variant="frost"] .fa-art::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(170,225,255,.28), rgba(80,150,230,.18));
+  box-shadow: inset 0 0 28px 6px rgba(190,235,255,.55);
+}
+.v-tag {
+  position: absolute; left: 6px; bottom: 6px; z-index: 4;
+  font: 800 10px var(--font-body); letter-spacing: .06em; text-transform: uppercase;
+  color: #0B1020; background: var(--vc); padding: .15rem .55rem; border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(0,0,0,.4);
+}
+.var-pill { background: color-mix(in srgb, var(--vc) 25%, transparent); color: var(--vc); }
+.var-tile { border-color: color-mix(in srgb, var(--vc) 55%, transparent); }
+.var-tile h3 { color: var(--vc); }
+@media (prefers-reduced-motion: reduce) { .card.fa .v-fx { animation: none; } }
