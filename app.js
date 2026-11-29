@@ -392,7 +392,7 @@ const CARD_ART_ONLY = true;
 function cardHTML(r, o = {}) {
   if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
   const v = variantOf(r);
-  return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''} r-${r.rarity} ${o.cls || ''}" title="${esc(r.name)}" ${o.attrs || ''}>
+return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''}${v ? ' has-variant' : ''} r-${r.rarity} ${o.cls || ''}" ${v ? `data-variant="${esc(v.key)}" style="--vc:${esc(v.color)}"` : ''} title="${esc(r.name)}${v ? ' · ' + esc(v.label) : ''}" ${o.attrs || ''}>
     <div class="fa-art"><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
     <span class="fa-foil" aria-hidden="true"></span>
     ${v ? `<span class="v-fx" aria-hidden="true"></span><span class="v-tag">${esc(v.icon)} ${esc(v.label)}</span>` : ''}
@@ -525,8 +525,7 @@ function badgesGalleryHTML(badges, unlocked, ctx) {
     return `<div class="badge-tile ${at ? 'got' : 'locked'}">
       <div class="bicon">${badgeIcon(b)}</div>
       <b>${esc(b.title)}</b>
-      ${b.description ? `<p>${esc(b.description)}</p>` : ''}
-      ${b.variant && state.variants.get(b.variant) ? `<span class="pill var-pill" style="--vc:${esc(state.variants.get(b.variant).color)}">${esc(state.variants.get(b.variant).icon)} Cartes ${esc(state.variants.get(b.variant).label)}</span>` : ''}
+      ${b.description ? `<span class="bgoal">${esc(b.description)}</span>` : ''}
       <span class="bgoal">${esc(criteriaText(b))}</span>
       ${foot}</div>`;
   }).join('')}</div>`;
@@ -615,7 +614,7 @@ function favsReadonlyHTML(favs) {
 }
 
 /* ---------- Données partagées ---------- */
-const myCards = () => q(sb.from('user_cards').select('id,rider_id,variant,acquired_at,riders(*)').eq('owner_id', state.uid).);
+const myCards = () => q(sb.from('user_cards').select('id,rider_id,variant,acquired_at,riders(*)').eq('owner_id', state.uid));
 
 /* Stock de boosters non ouverts (tableau { type, quantity }, trié comme BOOSTERS) */
 async function myBoosters() {
@@ -999,6 +998,7 @@ async function pageShop() {
       <div class="cd-box">${live ? 'Se termine dans' : 'Commence dans'}
         <div class="cd" data-cd="${esc(live ? b.end_date : b.start_date)}">--</div></div>
       ${b.description ? `<p>${esc(b.description)}</p>` : ''}
+      ${b.variant && state.variants.get(b.variant) ? `<span class="pill var-pill" style="--vc:${esc(state.variants.get(b.variant).color)}">${esc(state.variants.get(b.variant).icon)} Cartes ${esc(state.variants.get(b.variant).label)}</span>` : ''}
       <p class="pool-note">${comp.cards || 5} cartes${pool ? ` · pool de ${pool} coureur${pool > 1 ? 's' : ''}` : ' · tout le catalogue'}</p>
       <div class="btn-row">
         <button class="btn small" data-eph-info="${b.id}">ℹ️ Voir le contenu et les probabilités</button>
@@ -2213,7 +2213,7 @@ async function tabMarket(box) {
     const fr = $('#fr').value, fq = $('#fq').value.toLowerCase();
     const list = rows.filter(l => { const r = l.user_cards.riders; return (!fr || r.rarity === fr) && r.name.toLowerCase().includes(fq); });
     $('#grid').innerHTML = list.length ? list.map(l => {
-      const r = l.user_cards.riders, mine = l.seller_id === state.uid;
+      const r = cardRider(l.user_cards), mine = l.seller_id === state.uid;
       return `<div class="card-wrap">${cardHTML(r)}
         <div><b>${coin(l.price)}</b><br><span class="muted">de ${esc(names[l.seller_id] || '?')}</span></div>
         ${mine ? '<span class="pill">Ton annonce</span>' : `<div class="row">
@@ -2240,17 +2240,17 @@ async function tabMarket(box) {
 async function tabSell(box) {
   const [cards, lk, mine] = await Promise.all([
     myCards(), lockInfo(),
-    q(sb.from('listings').select('id,price,user_cards(riders(*))').eq('seller_id', state.uid).eq('status', 'active')),
+    q(sb.from('listings').select('id,price,user_cards(variant,riders(*))').eq('seller_id', state.uid).eq('status', 'active')),
   ]);
   const sellable = cards.filter(c => !lk.listed.has(c.id) && !lk.locked.has(c.id))
     .sort((a, b) => rarityIdx(b.riders.rarity) - rarityIdx(a.riders.rarity));
   box.innerHTML = `
     <h2>Mes annonces</h2>
-    <div class="cards" id="mine">${mine.length ? mine.map(l => `<div class="card-wrap">${cardHTML(l.user_cards.riders)}
+    <div class="cards" id="mine">${mine.length ? mine.map(l => `<div class="card-wrap">${cardHTML(cardRider(l.user_cards))}
       <b>${coin(l.price)}</b><button class="btn danger small" data-cancel="${l.id}">Retirer</button></div>`).join('') : '<p class="muted">Aucune annonce en cours.</p>'}</div>
     <h2 style="margin-top:2rem">Mettre une carte en vente</h2>
     <p class="muted">Les cartes engagées dans une équipe à venir ne peuvent pas être vendues. Clique sur une carte pour fixer son prix.</p>
-    <div class="cards">${sellable.length ? sellable.map(c => `<div class="card-wrap">${cardHTML(c.riders, { cls: 'pick', attrs: `data-sell="${c.id}" tabindex="0"` })}</div>`).join('') : '<p class="muted">Aucune carte disponible à la vente.</p>'}</div>`;
+    <div class="cards">${sellable.length ? sellable.map(c => `<div class="card-wrap">${cardHTML(cardRider(c), { cls: 'pick', attrs: `data-sell="${c.id}" tabindex="0"` })}</div>`).join('') : '<p class="muted">Aucune carte disponible à la vente.</p>'}</div>`;
   $$('[data-cancel]').forEach(b => b.onclick = async () => {
     const r = await rpc('cancel_listing', { p_listing_id: b.dataset.cancel });
     if (r.ok) { toast('Annonce retirée.'); pageTransfers('vendre'); }
@@ -2269,7 +2269,7 @@ async function tabSell(box) {
 
 async function tabRecycle(box) {
   const [cards, lk] = await Promise.all([myCards(), lockInfo()]);
-  const dups = groupByRider(cards).filter(g => g.cards.length > 1)
+  const dups = groupByRider(cards.filter(c => !c.variant || c.variant === 'standard')).filter(g => g.cards.length > 1)
     .sort((a, b) => rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity));
   box.innerHTML = `<p class="lead">Recycle tes doublons contre des pièces. Tu reçois ${Math.round(RECYCLE_RATE * 100)} % de la valeur de la carte : mieux vaut vendre sur le marché quand c'est possible. Tu gardes toujours un exemplaire de chaque coureur.</p>
     <div id="dups">${dups.length ? dups.map(g => {
@@ -2548,7 +2548,7 @@ async function pageProfile(username) {
   const p = await q(sb.from('public_profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
   if (!p) { app.innerHTML = '<p class="error">Joueur introuvable.</p>'; return; }
   const [cards, ahead, show, uci] = await Promise.all([
-    q(sb.from('user_cards').select('id,rider_id,acquired_at,riders(*)').eq('owner_id', p.id)),
+    q(sb.from('user_cards').select('id,rider_id,variant,acquired_at,riders(*)').eq('owner_id', p.id)),
     sb.from('public_profiles').select('id', { count: 'exact', head: true }).gt('points_total', p.points_total),
     loadShowcase(p.id),
     loadUciBadges(p.id),
