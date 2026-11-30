@@ -121,21 +121,24 @@ function computeTeamScore(riders, captainId, results, course = 1) {
   return { cards, total: cards.reduce((s, c) => s + c.points, 0) };
 }
 
+/* ---------- Booster unique de 8 cartes ----------
+   À garder identique à _draw_cards() dans migration_booster_unique.sql */
+const BOOSTER_CARDS = 8;
+const BOOSTER_PRICE = 800;
+const BOOSTER_NAME = 'Booster Vélocards';
+const BOOSTER_CFG = {
+  hit: { gold: 0.3, mythic: 1.2, legendary: 7 },   // % de chance PAR BOOSTER d'avoir une carte « éclat » de cette rareté
+  ultraNoHit: { 2: 72, 3: 28 },                    // sans éclat : % de boosters avec 2 ou 3 ultra rares
+  ultraHit: { 1: 45, 2: 40, 3: 15 },               // avec un éclat : % de boosters avec 1, 2 ou 3 ultra rares
+  commonShare: 70,                                 // % de communes dans le bloc commune / rare (le reste = rares)
+};
+/* Les trois clés existent pour les boosters déjà en stock : ils sont tous identiques */
 const BOOSTERS = {
-  bronze: { name: 'Booster Bronze', price: 100, odds: 'Surtout des communes (88 %), 11 % de rares et 1 % d\'ultra rares par carte.' },
-  silver: { name: 'Booster Argent', price: 300, odds: 'Communes, rares (33 %), 6,5 % d\'ultra rares et 0,5 % de légendaires par carte.' },
-  gold:   { name: 'Booster Or',     price: 800, odds: 'Rare minimum garanti : environ 78 % de rares et 21 % d\'ultra rares par carte. 3 % de chances d\'obtenir une légendaire et 0,6 % une mythique vintage par booster.' },
+  bronze: { name: BOOSTER_NAME, price: BOOSTER_PRICE },
+  silver: { name: BOOSTER_NAME, price: BOOSTER_PRICE },
+  gold:   { name: BOOSTER_NAME, price: BOOSTER_PRICE },
 };
-
-/* Taux de drop des boosters permanents, en % PAR CARTE (chaque ligne totalise 100).
-   Un booster contient 5 cartes tirées indépendamment : chance par booster = 1 - (1 - p)^5.
-   À garder identique à _booster_weights() dans migration_rates_v2.sql. */
-const BOOSTER_RATES = {
-  bronze: { common: 88, rare: 11,    ultra: 1,   legendary: 0,    mythic: 0 },
-  silver: { common: 60, rare: 33,    ultra: 6.5, legendary: 0.5,  mythic: 0 },
-  gold:   { common: 0,  rare: 78.27, ultra: 21,  legendary: 0.61, mythic: 0.12 },
-};
-const BOOSTER_CARDS = 5;   // cartes par booster permanent
+BOOSTERS.gold.odds = '8 cartes : 4 à 6 communes ou rares, 1 à 3 ultra rares, et une petite chance d\'une légendaire, d\'une mythique ou d\'une Gold.';
 const SPECIALTIES = ['sprinteur', 'grimpeur', 'rouleur', 'puncheur', 'classiques', 'complet', 'vintage'];
 /* Libelles des profils de coureurs (filtre de la composition d'equipe) */
 const SPECIALTY_LABEL = {
@@ -159,7 +162,7 @@ const STAT_DEFS = [
    Doit rester identique à la fonction SQL claim_daily. */
 const WEEKDAYS = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
 const WEEKDAYS_LONG = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-const dailyType = dow => (dow === 6 ? 'silver' : 'bronze');
+const dailyType = () => 'gold';   // tous les boosters sont identiques
 
 /* Classeur et badges (à garder alignés avec migration_badges.sql) */
 const TEAM_MIN = 2;                              // une équipe compte pour un badge à partir de 2 coureurs au catalogue
@@ -979,15 +982,16 @@ sb.auth.onAuthStateChange((_evt, session) => setTimeout(() => handleSession(sess
    BOOSTERS EN STOCK (partagé entre « Boutique » et « Récompenses »)
    ===================================================================== */
 function stockHTML(stock) {
-  if (!stock.length) return '';
+  const total = stock.reduce((s, x) => s + x.quantity, 0);
+  if (!total) return '';
   return `<div class="panel stock">
     <h2>Mes boosters gratuits</h2>
     <p class="muted">Ces boosters t'appartiennent déjà : les ouvrir ne coûte aucune pièce.</p>
-    ${stock.map(s => `<div class="stock-row">
-      <span class="dpack ${s.type}"></span>
-      <div class="grow"><b>${esc(BOOSTERS[s.type].name)}</b> ×${s.quantity}</div>
-      <button class="btn primary small" data-stock="${s.type}">Ouvrir</button>
-    </div>`).join('')}
+    <div class="stock-row">
+      <span class="dpack gold"></span>
+      <div class="grow"><b>${esc(BOOSTER_NAME)}</b> ×${total}</div>
+      <button class="btn primary small" data-stock="${stock[0].type}">Ouvrir</button>
+    </div>
   </div>`;
 }
 
@@ -995,7 +999,7 @@ function stockHTML(stock) {
 async function openStored(type) {
   const r = await rpc('open_stored_booster', { p_type: type });
   if (!r.ok) return false;
-  showReveal(type, r.data);
+  showReveal('gold', r.data);
   return true;
 }
 
@@ -1030,36 +1034,37 @@ function guaranteeText(comp) {
 }
 const ephPoolSize = b => (Array.isArray(b.composition_json?.rider_ids) ? b.composition_json.rider_ids.length : 0);
 
-/* Les cinq raretés d'un booster permanent : [{ rarity, pct }] (0 % inclus, pour tout afficher) */
-function boosterOddsRows(type) {
-  const w = BOOSTER_RATES[type] || {};
-  return RARITY_ORDER.map(r => ({ rarity: r, pct: Math.max(0, Number(w[r]) || 0) }));
+/* Les différentes compositions possibles d'un booster, avec leur chance */
+function boosterScenarios() {
+  const c = BOOSTER_CFG, hit = c.hit.gold + c.hit.mythic + c.hit.legendary;
+  const rows = [];
+  Object.entries(c.ultraNoHit).forEach(([u, p]) => rows.push({ ultra: +u, hit: 0, chance: (100 - hit) * p / 100 }));
+  Object.entries(c.ultraHit).forEach(([u, p]) => rows.push({ ultra: +u, hit: 1, chance: hit * p / 100 }));
+  return rows.map(r => ({ ...r, cr: BOOSTER_CARDS - r.ultra - r.hit })).sort((a, b) => b.chance - a.chance);
 }
-/* Chance d'obtenir au moins une carte d'une rareté dans un booster (cartes tirées indépendamment) : 1 - (1 - p)^n */
-const atLeastOne = (pct, n = BOOSTER_CARDS) => (1 - Math.pow(1 - pct / 100, n)) * 100;
-/* Résumé court (info-bulle du bouton) : chance par booster */
-const ratesTitle = type => boosterOddsRows(type).filter(o => o.pct > 0)
-  .map(o => `${RARITY[o.rarity].label} ${fmtPct(atLeastOne(o.pct))} par booster`).join(' · ');
+const ratesTitle = () => `Légendaire ${fmtPct2(BOOSTER_CFG.hit.legendary)} · Mythique ${fmtPct2(BOOSTER_CFG.hit.mythic)} · Gold ${fmtPct2(BOOSTER_CFG.hit.gold)} par booster`;
 
-/* Fenêtre « Probabilités » d'un booster permanent (BoosterProbabilitiesModal) :
-   chance PAR BOOSTER en premier, puis pourcentage par carte */
-function showBoosterRates(type) {
-  const b = BOOSTERS[type];
-  if (!b) return;
-  const rows = boosterOddsRows(type);
-  const total = rows.reduce((s, o) => s + o.pct, 0);
-  const rates = BOOSTER_RATES[type];
-  const m = openModal(`<h2>Probabilités : ${esc(b.name)}</h2>
-    <p class="muted">${BOOSTER_CARDS} cartes par booster · ${coin(b.price)}. Chaque carte est tirée au hasard et indépendamment des autres, selon le pourcentage « par carte ». La colonne « Par booster » indique ta chance de trouver <b>au moins une</b> carte de cette rareté en ouvrant un booster : 1 − (1 − p)<sup>${BOOSTER_CARDS}</sup>. Le tirage est réalisé par le serveur.</p>
+/* Fenêtre « Probabilités » du booster unique */
+function showBoosterRates() {
+  const c = BOOSTER_CFG;
+  const hits = [['legendary', c.hit.legendary], ['mythic', c.hit.mythic], ['gold', c.hit.gold]];
+  const m = openModal(`<h2>Probabilités : ${esc(BOOSTER_NAME)}</h2>
+    <p class="muted">${BOOSTER_CARDS} cartes par booster · ${coin(BOOSTER_PRICE)}. Toutes les raretés peuvent sortir. Plus un booster contient d'ultra rares, moins il contient de communes, et inversement. Le tirage est réalisé par le serveur.</p>
+    <h3>Composition d'un booster</h3>
     <div class="table-wrap"><table>
-      <thead><tr><th>Rareté</th><th class="num">Par booster (au moins 1)</th><th class="num">Par carte</th><th>Proportion par carte</th></tr></thead>
-      <tbody>${rows.map(o => `<tr style="${o.pct === 0 ? 'opacity:.55' : ''}">
-        <td><b style="color:${RARITY_COLOR[o.rarity]}">${esc(RARITY[o.rarity].label)}</b></td>
-        <td class="num" style="${o.pct > 0 ? 'background:rgba(242,84,18,.18)' : ''}"><b>${o.pct > 0 ? fmtPct(atLeastOne(o.pct)) : '0 %'}</b></td>
-        <td class="num">${fmtPct2(o.pct)}</td>
-        <td style="min-width:120px"><span style="display:block;height:10px;background:rgba(255,255,255,.12);border-radius:5px;overflow:hidden"><span style="display:block;height:100%;width:${Math.min(100, o.pct).toFixed(2)}%;background:${RARITY_COLOR[o.rarity]}"></span></span></td></tr>`).join('')}</tbody>
+      <thead><tr><th class="num">Chance</th><th class="num">Communes / rares</th><th class="num">Ultra rares</th><th class="num">Légendaire ou mieux</th></tr></thead>
+      <tbody>${boosterScenarios().map(s => `<tr><td class="num"><b>${fmtPct2(s.chance)}</b></td><td class="num">${s.cr}</td><td class="num">${s.ultra}</td><td class="num">${s.hit}</td></tr>`).join('')}</tbody>
     </table></div>
-    <p class="muted" style="margin:.8rem 0 0">Total par carte : ${fmtPct(total)}.${rates.common === 0 ? ' Une carte rare ou mieux est garantie à chaque tirage (aucune commune dans ce booster).' : ''}${rates.mythic > 0 ? ` Les cartes mythiques vintage sont très rares : environ ${fmtPct(atLeastOne(rates.mythic))} de chances d'en trouver une dans un booster.` : ''}</p>
+    <p class="muted" style="margin:.6rem 0 1rem">Dans le bloc commune / rare, chaque carte est commune à ${c.commonShare} % et rare à ${100 - c.commonShare} %.</p>
+    <h3>Carte « éclat » (légendaire ou mieux)</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Rareté</th><th class="num">Chance par booster</th><th class="num">En moyenne</th></tr></thead>
+      <tbody>${hits.map(([r, p]) => `<tr>
+        <td><b style="color:${RARITY_COLOR[r]}">${esc(RARITY[r].label)}</b></td>
+        <td class="num"><b>${fmtPct2(p)}</b></td>
+        <td class="num">1 booster sur ${Math.round(100 / p).toLocaleString('fr-FR')}</td></tr>`).join('')}</tbody>
+    </table></div>
+    <p class="muted" style="margin:.8rem 0 0">Les cartes Gold (anciens coureurs) sont les plus rares du jeu. Les cartes de collections limitées (Winter...) ne sortent que dans des boosters à durée limitée.</p>
     <div class="row"><button class="btn primary" data-x>Fermer</button></div>`, { wide: true });
   $('[data-x]', m.box).onclick = m.close;
 }
@@ -1161,7 +1166,7 @@ async function pageShop() {
     <section class="shop-sec">
       <h2>Boosters permanents</h2>
       <p class="sub">Toujours disponibles. Chaque booster contient ${BOOSTER_CARDS} cartes. Clique sur « ℹ️ Voir les probabilités » pour connaître ta chance exacte, par booster et par carte, pour chaque rareté.</p>
-      <div class="boosters">${Object.entries(BOOSTERS).map(([k, b]) => `
+      <div class="boosters">${Object.entries({ gold: BOOSTERS.gold }).map(([k, b]) => `
         <article class="pack pack-${k}">
           <span class="pack-tag">BOOSTER</span>
           <h3 class="pack-title">${b.name}</h3>
@@ -1599,7 +1604,7 @@ async function pageRewards() {
           <span class="dpack ${todayType} big"></span>
           <div class="info">
             <h2>${WEEKDAYS_LONG[st.dow]} : ${BOOSTERS[todayType].name} offert</h2>
-            <p class="muted">${todayType === 'silver' ? 'Le samedi, la récompense passe au booster Argent !' : 'Un booster gratuit chaque jour, du dimanche au vendredi.'}</p>
+            <p class="muted">Un booster gratuit chaque jour.</p>
             <p class="muted" style="margin:0">À réclamer avant minuit (encore)</p>
             <div class="countdown" id="countdown">--:--:--</div>
           </div>
@@ -1607,17 +1612,15 @@ async function pageRewards() {
         </div>`;
 
     app.innerHTML = `<h1>Récompenses</h1>
-      <p class="lead">Connecte-toi chaque jour pour récupérer un booster gratuit. Du dimanche au vendredi, c'est un Bronze. Le samedi, c'est un Argent. Le compteur repart à zéro à minuit, heure de Paris.</p>
+      <p class="lead">Connecte-toi chaque jour pour récupérer un booster gratuit. Le compteur repart à zéro à minuit, heure de Paris.</p>
       ${hero}
       <h2>Cette semaine</h2>
       <div class="week">${days.map(d => `
         <div class="day ${d.status === 'available' ? 'today' : ''} ${d.iso === st.today ? 'today' : ''} ${d.status === 'done' ? 'done' : ''} ${d.status === 'missed' ? 'missed' : ''} ${d.i === 6 ? 'sat' : ''}">
-          ${d.i === 6 ? '<span class="ribbon">SPÉCIAL</span>' : ''}
           ${d.status === 'done' ? '<span class="tick" aria-hidden="true">✓</span>' : ''}
           <span class="dn">${WEEKDAYS[d.i]}</span>
           <span class="dd">${d.num}</span>
           <span class="dpack ${d.type}"></span>
-          <span class="reward">${d.type === 'silver' ? 'Argent' : 'Bronze'}</span>
           <span class="st">${d.status === 'done' ? 'Réclamé' : d.status === 'available' ? 'À réclamer' : d.status === 'missed' ? 'Manqué' : '&nbsp;'}</span>
         </div>`).join('')}</div>
       ${stockHTML(stock)}`;
@@ -1950,42 +1953,60 @@ async function pageAlbum(teamKey) {
    ===================================================================== */
 async function pageShowcase() {
   const PAGE = 60;
+  await loadVariants();
   const [riders, ownedRows] = await Promise.all([
     fetchAll(() => sb.from('riders').select('*').order('name').order('id')),
-    fetchAll(() => sb.from('user_cards').select('rider_id').eq('owner_id', state.uid).order('id')),
+    fetchAll(() => sb.from('user_cards').select('rider_id,variant').eq('owner_id', state.uid).order('id')),
   ]);
-  const owned = new Map();                        // rider_id -> nombre d'exemplaires
-  ownedRows.forEach(c => owned.set(c.rider_id, (owned.get(c.rider_id) || 0) + 1));
-  const ownedDistinct = riders.filter(r => owned.has(r.id)).length;
-  const pct = riders.length ? Math.round((ownedDistinct / riders.length) * 100) : 0;
+  const vkey = (id, v) => `${id}:${v || 'standard'}`;
+  const owned = new Map();                                   // "id:variante" -> exemplaires possédés
+  ownedRows.forEach(c => { const k = vkey(c.rider_id, c.variant); owned.set(k, (owned.get(k) || 0) + 1); });
+  const byId = new Map(riders.map(r => [r.id, r]));
 
+  /* Le catalogue : toutes les cartes normales + une entrée par carte de collection (Winter...) */
+  const entries = riders.map(r => ({ r, key: vkey(r.id, 'standard'), variant: 'standard' }));
+  state.variantImg.forEach((_, k) => {
+    const [v, id] = k.split(':');
+    const base = byId.get(+id), def = state.variants.get(v);
+    if (!base || !def) return;
+    if (!def.is_active && !owned.has(vkey(+id, v))) return;  // collection terminée et carte non possédée : masquée
+    entries.push({ r: { ...base, variant: v }, key: vkey(+id, v), variant: v });
+  });
+
+  const ownedDistinct = entries.filter(e => owned.has(e.key)).length;
+  const pct = entries.length ? Math.round((ownedDistinct / entries.length) * 100) : 0;
+  const varKeys = [...new Set(entries.map(e => e.variant).filter(v => v !== 'standard'))];
+  const kinds = [...new Set(entries.map(e => kindOf(e.r)))];
   const teams = [...new Set(riders.map(r => r.team).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const countries = [...new Set(riders.map(r => r.country).filter(Boolean))]
     .sort((a, b) => countryName(a).localeCompare(countryName(b)));
-  const specialties = SPECIALTIES.filter(s => riders.some(r => r.specialty === s));
+  const specialties = SPECIALTIES.filter(s => riders.some(r => kindOf(r) === 'rider' && r.specialty === s));
 
-  const cmpName = (a, b) => a.name.localeCompare(b.name);
+  const rarityOf = e => (e.variant !== 'standard' ? e.variant : e.r.rarity);
+  const rankOf = e => (e.variant !== 'standard' ? 100 : rarityIdx(e.r.rarity));
+  const cmpName = (a, b) => a.r.name.localeCompare(b.r.name);
   const sorters = {
-    rar: (a, b) => rarityIdx(b.rarity) - rarityIdx(a.rarity) || cmpName(a, b),
+    rar: (a, b) => rankOf(b) - rankOf(a) || cmpName(a, b),
     name: cmpName,
-    team: (a, b) => (a.team ? 0 : 1) - (b.team ? 0 : 1) || (a.team || '').localeCompare(b.team || '') || cmpName(a, b),
-    country: (a, b) => (a.country ? 0 : 1) - (b.country ? 0 : 1) || countryName(a.country).localeCompare(countryName(b.country)) || cmpName(a, b),
+    team: (a, b) => (a.r.team ? 0 : 1) - (b.r.team ? 0 : 1) || (a.r.team || '').localeCompare(b.r.team || '') || cmpName(a, b),
+    country: (a, b) => (a.r.country ? 0 : 1) - (b.r.country ? 0 : 1) || countryName(a.r.country).localeCompare(countryName(b.r.country)) || cmpName(a, b),
   };
 
   app.innerHTML = `<h1>Vitrine</h1>
-    <p class="lead">Tous les coureurs du jeu, même ceux que tu n'as pas encore. Les cartes grisées ne sont pas dans ta collection. Clique sur une carte pour voir ses compétences.</p>
+    <p class="lead">Toutes les cartes du jeu, même celles que tu n'as pas encore : coureurs, collections limitées, matériel et légendes. Les cartes grisées ne sont pas dans ta collection. Clique sur une carte pour la voir en détail.</p>
     <div class="panel showcase-head">
-      <div class="stat"><b>${ownedDistinct} / ${riders.length}</b><span>coureurs dans ta collection</span></div>
+      <div class="stat"><b>${ownedDistinct} / ${entries.length}</b><span>cartes dans ta collection</span></div>
       <div class="grow">
         <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div>
         <p class="muted" style="margin:.4rem 0 0">${pct} % du catalogue</p>
       </div>
     </div>
     <div class="filters">
-      <label>Recherche<input id="sq" placeholder="Nom du coureur"></label>
+      <label>Recherche<input id="sq" placeholder="Nom de la carte"></label>
       <label>Équipe<select id="st"><option value="">Toutes</option>${teams.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select></label>
       <label>Pays<select id="sc"><option value="">Tous</option>${countries.map(c => `<option value="${esc(c)}">${flag(c)} ${esc(countryName(c))}</option>`).join('')}</select></label>
-      <label>Rareté<select id="sr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}</select></label>
+      <label>Rareté<select id="sr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}${varKeys.map(k => `<option value="${esc(k)}">${esc(variantOf({ variant: k }).icon + ' ' + variantOf({ variant: k }).label)}</option>`).join('')}</select></label>
+      ${kinds.length > 1 ? `<label>Type<select id="sk"><option value="">Tous</option>${kinds.map(k => `<option value="${k}">${esc(CARD_KINDS[k].label)}</option>`).join('')}</select></label>` : ''}
       <label>Spécialité<select id="ss"><option value="">Toutes</option>${specialties.map(s => `<option value="${s}">${esc(cap1(s))}</option>`).join('')}</select></label>
       <label>Possession<select id="so"><option value="">Toutes les cartes</option><option value="owned">Possédées</option><option value="missing">Manquantes</option></select></label>
       <label>Tri<select id="sort"><option value="rar">Rareté</option><option value="name">Nom</option><option value="team">Équipe</option><option value="country">Pays</option></select></label>
@@ -1996,62 +2017,61 @@ async function pageShowcase() {
     <p style="margin-top:1rem"><button class="btn" id="smore" type="button" hidden>Afficher plus</button></p>`;
 
   let shown = PAGE;
-  let current = [];
-
   const draw = () => {
     const fq = nameKey($('#sq').value), ft = $('#st').value, fc = $('#sc').value;
-    const fr = $('#sr').value, fs = $('#ss').value, fo = $('#so').value, fsort = $('#sort').value;
-    current = riders.filter(r =>
-      (!fq || nameKey(r.name).includes(fq))
-      && (!ft || r.team === ft)
-      && (!fc || r.country === fc)
-      && (!fr || r.rarity === fr)
-      && (!fs || r.specialty === fs)
-      && (fo === 'owned' ? owned.has(r.id) : fo === 'missing' ? !owned.has(r.id) : true)
+    const fr = $('#sr').value, fk = $('#sk')?.value || '', fs = $('#ss').value, fo = $('#so').value, fsort = $('#sort').value;
+    const current = entries.filter(e =>
+      (!fq || nameKey(e.r.name).includes(fq))
+      && (!ft || e.r.team === ft)
+      && (!fc || e.r.country === fc)
+      && (!fr || rarityOf(e) === fr)
+      && (!fk || kindOf(e.r) === fk)
+      && (!fs || (kindOf(e.r) === 'rider' && e.r.specialty === fs))
+      && (fo === 'owned' ? owned.has(e.key) : fo === 'missing' ? !owned.has(e.key) : true)
     ).sort(sorters[fsort] || sorters.rar);
 
     const part = current.slice(0, shown);
-    $('#scount').textContent = riders.length
-      ? `${current.length} carte${current.length > 1 ? 's' : ''} affichée${current.length > 1 ? 's' : ''} sur ${riders.length}`
+    $('#scount').textContent = entries.length
+      ? `${current.length} carte${current.length > 1 ? 's' : ''} affichée${current.length > 1 ? 's' : ''} sur ${entries.length}`
       : '';
     $('#grid').innerHTML = part.length
-      ? part.map(r => {
-          const n = owned.get(r.id) || 0;
-          return `<div class="card-wrap">${cardHTML(r, {
+      ? part.map(e => {
+          const n = owned.get(e.key) || 0;
+          const wide = CARD_KINDS[kindOf(e.r)].land ? ' style="grid-column: span 2"' : '';
+          return `<div class="card-wrap"${wide}>${cardHTML(e.r, {
             cls: 'pick ' + (n ? '' : 'unowned'),
-            attrs: `data-rid="${r.id}" tabindex="0"`,
+            attrs: `data-ek="${esc(e.key)}" tabindex="0"`,
             count: n,
             badge: n ? '✓ Possédée' : '',
           })}</div>`;
         }).join('')
-      : `<p class="muted">${riders.length ? 'Aucune carte ne correspond à ces filtres.' : 'Le catalogue est vide pour le moment.'}</p>`;
+      : `<p class="muted">${entries.length ? 'Aucune carte ne correspond à ces filtres.' : 'Le catalogue est vide pour le moment.'}</p>`;
     $('#smore').hidden = current.length <= shown;
   };
 
   const openCard = el => {
-    const card = el.closest('.card');
-    if (!card) return;
-    const r = riders.find(x => x.id === +card.dataset.rid);
-    if (!r) return;
-    const n = owned.get(r.id) || 0;
-    showRiderDetail(r, n, n > 0);
+    const c = el.closest('[data-ek]');
+    if (!c) return;
+    const en = entries.find(x => x.key === c.dataset.ek);
+    if (!en) return;
+    const n = owned.get(en.key) || 0;
+    showRiderDetail(en.r, n, n > 0);
   };
   $('#grid').onclick = e => openCard(e.target);
   $('#grid').onkeydown = e => { if (e.key === 'Enter') openCard(e.target); };
 
   $('#sq').oninput = () => { shown = PAGE; draw(); };
-  ['st', 'sc', 'sr', 'ss', 'so', 'sort'].forEach(id => { $('#' + id).oninput = () => { shown = PAGE; draw(); }; });
+  ['st', 'sc', 'sr', 'sk', 'ss', 'so', 'sort'].forEach(id => { const el = $('#' + id); if (el) el.oninput = () => { shown = PAGE; draw(); }; });
   $('#smore').onclick = () => { shown += PAGE; draw(); };
   $('#sreset').onclick = () => {
     $('#sq').value = '';
-    ['st', 'sc', 'sr', 'ss', 'so'].forEach(id => { $('#' + id).value = ''; });
+    ['st', 'sc', 'sr', 'sk', 'ss', 'so'].forEach(id => { const el = $('#' + id); if (el) el.value = ''; });
     $('#sort').value = 'rar';
     shown = PAGE;
     draw();
   };
   draw();
 }
-
 /* =====================================================================
    PAGE : ÉQUIPE (courses d'un jour)
    Le joueur choisit seulement ses 8 cartes et son capitaine.
@@ -2650,11 +2670,8 @@ async function pageMessages() {
     $$('[data-gift]').forEach(x => x.disabled = true);
     const r = await rpc('claim_gift', { p_gift_id: b.dataset.gift });
     if (r.ok) {
-      const parts = [];
-      if (r.data.bronze) parts.push(`${r.data.bronze} Bronze`);
-      if (r.data.silver) parts.push(`${r.data.silver} Argent`);
-      if (r.data.gold) parts.push(`${r.data.gold} Or`);
-      toast(`${parts.join(' + ')} ajoutés à ton stock de boosters !`, 'ok');
+      const total = (r.data.bronze || 0) + (r.data.silver || 0) + (r.data.gold || 0);
+      toast(`${total} booster${total > 1 ? 's' : ''} ajouté${total > 1 ? 's' : ''} à ton stock !`, 'ok');
       pageMessages();
     } else {
       $$('[data-gift]').forEach(x => x.disabled = false);
@@ -3681,9 +3698,8 @@ async function pageAdmin(tab = 'general') {
         <p class="muted" id="gpicked" style="margin:.4rem 0 0">Aucun joueur sélectionné.</p>
       </div>
       <div class="filters">
-        <label>Bronze<input type="number" id="gBronze" min="0" max="100" step="1" value="0" inputmode="numeric" style="width:100px"></label>
-        <label>Argent<input type="number" id="gSilver" min="0" max="100" step="1" value="0" inputmode="numeric" style="width:100px"></label>
-        <label>Or<input type="number" id="gGold" min="0" max="100" step="1" value="0" inputmode="numeric" style="width:100px"></label>
+        <label>Nombre de boosters<input type="number" id="gBronze" min="0" max="100" step="1" value="0" inputmode="numeric" style="width:120px"></label>
+        <input type="hidden" id="gSilver" value="0"><input type="hidden" id="gGold" value="0">
       </div>
       <label>Message personnalisé (optionnel, 500 caractères maximum)
         <textarea id="gmsg" maxlength="500" style="min-height:80px" placeholder="Ex. Merci d'être là pour le lancement !"></textarea>
@@ -3865,7 +3881,7 @@ async function pageAdmin(tab = 'general') {
     const message = $('#gmsg').value.trim();
 
     const parts = [];
-    if (bronze) parts.push(`${bronze} Bronze`);
+    if (bronze) parts.push(`${bronze} booster${bronze > 1 ? 's' : ''}`);
     if (silver) parts.push(`${silver} Argent`);
     if (gold) parts.push(`${gold} Or`);
     const who = all ? `les ${players.length} joueurs` : picked.username;
