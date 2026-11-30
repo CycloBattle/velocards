@@ -255,6 +255,93 @@ const variantOf = c => (c && c.variant && c.variant !== 'standard'
 /* Coureur « tel que possédé » : la carte d'un joueur avec sa variante (c = ligne user_cards avec riders) */
 const cardRider = c => (c.variant && c.variant !== 'standard' ? { ...c.riders, variant: c.variant } : c.riders);
 let app; // conteneur <main>
+
+/* ---------- Photos de profil (bucket Supabase « avatars », table user_avatars) ---------- */
+state.avatars = new Map();   // id joueur -> URL de la photo ('' = aucune photo)
+const avatarSrc = (uid, ts) => `${sb.storage.from('avatars').getPublicUrl(`${uid}/avatar.jpg`).data.publicUrl}?v=${encodeURIComponent(ts)}`;
+
+async function loadAvatars(ids) {
+  const uniq = [...new Set((ids || []).filter(Boolean))];
+  if (!uniq.length) return;
+  try {
+    for (let i = 0; i < uniq.length; i += 80) {
+      const part = uniq.slice(i, i + 80);
+      const rows = await q(sb.from('user_avatars').select('user_id,updated_at').in('user_id', part));
+      const got = new Set(rows.map(r => r.user_id));
+      rows.forEach(r => state.avatars.set(r.user_id, avatarSrc(r.user_id, r.updated_at)));
+      part.forEach(id => { if (!got.has(id)) state.avatars.set(id, ''); });
+    }
+  } catch (e) { /* migration_profil_album.sql pas encore exécuté : on continue sans photos */ }
+}
+
+/* Rond de photo (ou initiale du pseudo). size : '', 'xs' ou 'xl' */
+const avatarHTML = (uid, name, size = '') => {
+  const url = state.avatars.get(uid);
+  const ini = esc((name || '?').trim().charAt(0).toUpperCase());
+  return `<span class="avatar ${size}" data-av="${esc(uid)}">${url ? `<img src="${esc(url)}" alt="" data-i="${ini}" onerror="this.parentNode.textContent=this.dataset.i">` : `<b>${ini}</b>`}</span>`;
+};
+
+/* Remplace tous les ronds de photo du joueur connecté (en-tête, profil) */
+function refreshAvatarsUI() {
+  $$(`[data-av="${state.uid}"]`).forEach(el => {
+    const size = el.classList.contains('xl') ? 'xl' : el.classList.contains('xs') ? 'xs' : '';
+    el.outerHTML = avatarHTML(state.uid, state.profile.username, size);
+  });
+}
+
+/* Photo recadrée en carré 256 x 256 (JPEG léger) */
+async function squareAvatarBlob(file, size = 256) {
+  let src;
+  try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) {
+    src = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im); im.onerror = () => rej(new Error('Image illisible'));
+      im.src = URL.createObjectURL(file);
+    });
+  }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight, s = Math.min(w, h);
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  c.getContext('2d').drawImage(src, (w - s) / 2, (h - s) / 2, s, s, 0, 0, size, size);
+  return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('Image illisible'))), 'image/jpeg', 0.88));
+}
+
+async function changeAvatar(file) {
+  if (!file) return false;
+  if (!/^image\//.test(file.type)) { toast('Choisis une image (JPG, PNG ou WebP).', 'error'); return false; }
+  if (file.size > 15 * 1024 * 1024) { toast('Image trop lourde (15 Mo maximum).', 'error'); return false; }
+  try {
+    const blob = await squareAvatarBlob(file);
+    const up = await sb.storage.from('avatars').upload(`${state.uid}/avatar.jpg`, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '3600' });
+    if (up.error) throw up.error;
+    const ts = new Date().toISOString();
+    const { error } = await sb.from('user_avatars').upsert({ user_id: state.uid, updated_at: ts });
+    if (error) throw error;
+    state.avatars.set(state.uid, avatarSrc(state.uid, ts));
+    refreshAvatarsUI();
+    toast('Photo de profil mise à jour !', 'ok');
+    return true;
+  } catch (e) {
+    toast(e.message || 'Envoi impossible.', 'error');
+    return false;
+  }
+}
+
+async function removeAvatar() {
+  try {
+    await sb.storage.from('avatars').remove([`${state.uid}/avatar.jpg`]);
+    const { error } = await sb.from('user_avatars').delete().eq('user_id', state.uid);
+    if (error) throw error;
+    state.avatars.set(state.uid, '');
+    refreshAvatarsUI();
+    toast('Photo retirée.', 'ok');
+    return true;
+  } catch (e) {
+    toast(e.message || 'Suppression impossible.', 'error');
+    return false;
+  }
+}
 /* ---------- Identité visuelle : logo, icônes, police ---------- */
 const SITE_NAME = 'Vélocards';
 const LOGO_SRC = 'img/logo.png';     // ton logo (PNG ou SVG transparent, de préférence clair sur fond noir)
@@ -773,12 +860,13 @@ function renderAuth(mode = 'login') {
    ===================================================================== */
 const NAV = [
   ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['variantes', 'Variantes'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
-  ['transferts', 'Transferts'], ['messages', 'Messagerie'], ['portefeuille', 'Portefeuille'],
+  ['transferts', 'Transferts'], ['messages', 'Messagerie'],
   ['classement', 'Classement UCI'],
 ];
 
 function renderShell() {
   const p = state.profile;
+  const me = encodeURIComponent(p.username);
   $('#root').innerHTML = `
     <header class="topbar">
       <a class="brand" href="#/boutique" aria-label="${esc(SITE_NAME)} : accueil">${logoHTML()}</a>
@@ -787,14 +875,12 @@ function renderShell() {
         ${p.is_admin ? `<a href="#/admin" data-r="admin">${navIcon('admin')}<span>Admin</span></a>` : ''}
       </nav>
       <div class="actions">
-        <a class="wallet" id="wallet" href="#/portefeuille" title="Ton portefeuille"></a>
-        <a class="who" href="#/profil/${encodeURIComponent(p.username)}">${esc(p.username)}</a>
-        <button class="btn small" id="logout" type="button">Quitter</button>
+        <a class="wallet" id="wallet" href="#/profil/${me}" title="Ton solde : ouvre ton profil"></a>
+        <a class="avatar-btn" id="avBtnTop" href="#/profil/${me}" aria-label="Mon profil" title="${esc(p.username)}">${avatarHTML(state.uid, p.username)}</a>
       </div>
     </header>
     <main id="app"></main>`;
   app = $('#app');
-  $('#logout').onclick = () => sb.auth.signOut();
   updateChrome();
 }
 
@@ -812,10 +898,13 @@ async function refreshProfile() {
   state.unread = count || 0;
   updateChrome();
 }
-
+/* L'ancienne page Portefeuille est maintenant dans le profil */
+async function pageWalletRedirect() {
+  location.replace('#/profil/' + encodeURIComponent(state.profile.username));
+}
 const ROUTES = {
   boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, variantes: pageVariants, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
-  messages: pageMessages, portefeuille: pageWallet, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
+  messages: pageMessages, portefeuille: pageWalletRedirect, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
 };
 
 async function route() {
@@ -825,6 +914,7 @@ async function route() {
   const key = ROUTES[name] ? name : 'boutique';
   $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.r === key));
   $('#nav a.on')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  $('#avBtnTop')?.classList.toggle('on', key === 'profil');
   app.innerHTML = '<p class="muted">Chargement…</p>';
   document.body.dataset.route = key;
   try { await ROUTES[key](...args.map(decodeURIComponent)); }
@@ -843,6 +933,7 @@ async function handleSession(session) {
     await refreshProfile();
     await refreshDaily();
     await loadVariants();
+    await loadAvatars([state.uid]);
     renderShell();
     route();
   } catch (e) {
@@ -1547,115 +1638,234 @@ async function pageCollection() {
 }
 
 /* =====================================================================
-   PAGE : CLASSEUR (album d'exposition façon Panini, par équipe)
-   Chaque coureur du catalogue a une case. Si tu possèdes la carte, elle
-   « se colle » automatiquement dans sa case. Compteur par équipe.
-   Route : #/classeur (toutes les équipes) ou #/classeur/<équipe>
+   PAGE : CLASSEUR (album façon Panini)
+   Une page par équipe. Chaque case porte le numéro d'un coureur : on obtient
+   la carte, puis on la COLLE soi-même dans l'album (avec animation).
+   Route : #/classeur (sommaire) ou #/classeur/<équipe> (une page)
    ===================================================================== */
-async function pageAlbum(teamKey) {
-  const [riders, ownedRows] = await Promise.all([
-    fetchAll(() => sb.from('riders').select('*').order('name').order('id')),
-    fetchAll(() => sb.from('user_cards').select('rider_id').eq('owner_id', state.uid).order('id')),
-  ]);
-  const owned = new Map();                          // rider_id -> nombre d'exemplaires
-  ownedRows.forEach(c => owned.set(c.rider_id, (owned.get(c.rider_id) || 0) + 1));
+function albumCelebrate(host) {
+  if (!host) return;
+  const colors = ['#F25412', '#FFD100', '#7CD4FF', '#2FBF71', '#A56BFF', '#FF5B5B'];
+  const box = document.createElement('div');
+  box.className = 'confetti';
+  for (let i = 0; i < 70; i++) {
+    const c = document.createElement('i');
+    c.style.left = (Math.random() * 100).toFixed(1) + '%';
+    c.style.background = colors[i % colors.length];
+    c.style.setProperty('--dx', ((Math.random() * 2 - 1) * 140).toFixed(0) + 'px');
+    c.style.setProperty('--rt', ((Math.random() * 2 - 1) * 720).toFixed(0) + 'deg');
+    c.style.setProperty('--t', (1.8 + Math.random() * 1.4).toFixed(2) + 's');
+    c.style.setProperty('--dl', (Math.random() * 0.5).toFixed(2) + 's');
+    box.append(c);
+  }
+  host.append(box);
+  if (navigator.vibrate) navigator.vibrate([40, 40, 80]);
+  setTimeout(() => box.remove(), 4200);
+}
 
-  /* Une page d'album par équipe (les coureurs sans équipe sont regroupés) */
+async function pageAlbum(teamKey) {
+  const enc = encodeURIComponent;
+  let riders, ownedRows, stuckRows;
+  try {
+    [riders, ownedRows, stuckRows] = await Promise.all([
+      fetchAll(() => sb.from('riders').select('*').order('name').order('id')),
+      fetchAll(() => sb.from('user_cards').select('rider_id').eq('owner_id', state.uid).order('id')),
+      fetchAll(() => sb.from('album_stickers').select('rider_id').eq('user_id', state.uid).order('rider_id')),
+    ]);
+  } catch (e) {
+    app.innerHTML = `<h1>Classeur</h1><div class="panel"><b class="error">Le classeur n'est pas encore installé.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_profil_album.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
+    return;
+  }
+  const owned = new Map();                                   // rider_id -> exemplaires possédés
+  ownedRows.forEach(c => owned.set(c.rider_id, (owned.get(c.rider_id) || 0) + 1));
+  const stuck = new Set(stuckRows.map(s => s.rider_id));     // cartes déjà collées
+
+  /* Une page par équipe, dans l'ordre alphabétique (« sans équipe » à la fin) */
   const map = new Map();
   riders.forEach(r => {
     const key = r.team || NO_TEAM;
     if (!map.has(key)) map.set(key, { key, name: r.team || NO_TEAM_LABEL, riders: [] });
     map.get(key).riders.push(r);
   });
-  const teams = [...map.values()].map(t => {
-    t.riders.sort((a, b) => rarityIdx(b.rarity) - rarityIdx(a.rarity) || a.name.localeCompare(b.name));
+  const teams = [...map.values()].sort((a, b) =>
+    (a.key === NO_TEAM ? 1 : 0) - (b.key === NO_TEAM ? 1 : 0) || a.name.localeCompare(b.name));
+  const calc = t => {
     t.total = t.riders.length;
-    t.got = t.riders.filter(r => owned.has(r.id)).length;
-    t.pct = t.total ? Math.round((t.got / t.total) * 100) : 0;
-    t.complete = t.total > 0 && t.got === t.total;
-    return t;
-  });
-  const ownedDistinct = riders.filter(r => owned.has(r.id)).length;
+    t.stuck = t.riders.filter(r => stuck.has(r.id)).length;
+    t.ready = t.riders.filter(r => owned.has(r.id) && !stuck.has(r.id)).length;
+    t.pct = t.total ? Math.round((t.stuck / t.total) * 100) : 0;
+    t.complete = t.total > 0 && t.stuck === t.total;
+  };
+  teams.forEach((t, i) => { t.page = i + 1; t.riders.sort((a, b) => a.id - b.id); calc(t); });
 
-  /* ----- Une page d'équipe ----- */
-  if (teamKey) {
-    const t = teams.find(x => x.key === teamKey);
-    if (!t) {
-      app.innerHTML = `<p><a href="#/classeur">← Toutes les équipes</a></p><p class="error">Équipe introuvable dans le classeur.</p>`;
-      return;
-    }
-    app.innerHTML = `<p><a href="#/classeur">← Toutes les équipes</a></p>
-      <h1>${esc(t.name)}</h1>
-      <div class="panel showcase-head">
-        <div class="stat"><b>${t.got}/${t.total}</b><span>cartes collées - ${t.pct} %</span></div>
-        <div class="grow"><div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${t.pct}"><span style="width:${t.pct}%"></span></div></div>
+  /* ----- Sommaire ----- */
+  if (!teamKey) {
+    const total = riders.length;
+    const stuckN = teams.reduce((s, t) => s + t.stuck, 0);
+    const readyN = teams.reduce((s, t) => s + t.ready, 0);
+    const realTeams = teams.filter(t => t.key !== NO_TEAM);
+    const done = realTeams.filter(t => t.complete).length;
+    const gpct = total ? Math.round((stuckN / total) * 100) : 0;
+    const firstReady = teams.find(t => t.ready > 0);
+    app.innerHTML = `<h1>Classeur</h1>
+      <section class="album-cover">
+        <div class="ac-emblem"><small>VÉLOCARDS</small><b>ALBUM</b><small>${new Date().getFullYear()}</small></div>
+        <div class="ac-body">
+          <p class="lead" style="margin:0 0 .8rem">Une page par équipe. Chaque case porte le numéro d'un coureur : obtiens sa carte, puis colle-la toi-même dans l'album.</p>
+          <div class="stat-row">
+            <div class="stat"><b>${stuckN}/${total}</b><span>cartes collées</span></div>
+            <div class="stat"><b>${done}/${realTeams.length}</b><span>pages complètes</span></div>
+            <div class="stat"><b>${readyN}</b><span>à coller</span></div>
+          </div>
+          <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${gpct}"><span style="width:${gpct}%"></span></div>
+          ${firstReady ? `<p style="margin:1rem 0 0"><a class="btn primary" href="#/classeur/${enc(firstReady.key)}">✋ Coller mes ${readyN} carte${readyN > 1 ? 's' : ''} en attente</a></p>` : ''}
+        </div>
+      </section>
+      <div class="filters">
+        <label>Rechercher une équipe<input id="aq" placeholder="Ex. UAE ou Visma"></label>
+        <label>Tri<select id="as"><option value="name">Ordre de l'album</option><option value="ready">Cartes à coller</option><option value="pct">Complétion</option></select></label>
       </div>
-      ${t.complete ? `<div class="panel"><b>🏆 Page complète !</b>
-        <span class="muted">${t.key !== NO_TEAM && t.total >= TEAM_MIN ? ' Cette équipe compte pour les badges « Équipe complète ».' : ''}</span></div>` : ''}
-      <div class="filters"><label>Afficher<select id="af"><option value="">Toutes les cases</option><option value="got">Cartes collées</option><option value="miss">Cases vides</option></select></label></div>
-      <div class="cards" id="agrid"></div>`;
-
-    const draw = () => {
-      const f = $('#af').value;
-      const list = t.riders.filter(r => f === 'got' ? owned.has(r.id) : f === 'miss' ? !owned.has(r.id) : true);
-      $('#agrid').innerHTML = list.length ? list.map(r => {
-        const n = owned.get(r.id) || 0;
-        return n
-          ? `<div class="card-wrap sticker">${cardHTML(r, { cls: 'pick', attrs: `data-rid="${r.id}" tabindex="0"`, count: n })}</div>`
-          : `<div class="card-wrap"><button class="empty-slot" style="--rc:${RARITY_COLOR[r.rarity]}" data-rid="${r.id}">
-              <span class="num">${String(r.id).padStart(3, '0')}</span><b>${esc(r.name)}</b>
-              <small>${flag(r.country)} ${esc(r.specialty)} · ${RARITY[r.rarity].label}</small>
-              <small>Emplacement vide</small></button></div>`;
-      }).join('') : '<p class="muted">Aucune case à afficher.</p>';
+      <div class="album-tiles" id="tiles"></div>`;
+    const drawTiles = () => {
+      const fq = nameKey($('#aq').value), fs = $('#as').value;
+      const list = teams.filter(t => !fq || nameKey(t.name).includes(fq)).sort((a, b) =>
+        fs === 'ready' ? b.ready - a.ready || a.page - b.page
+        : fs === 'pct' ? b.pct - a.pct || a.page - b.page
+        : a.page - b.page);
+      $('#tiles').innerHTML = list.length ? list.map(t => `<a class="pg-tile ${t.complete ? 'complete' : ''}" href="#/classeur/${enc(t.key)}">
+          <span class="pg-no">PAGE ${t.page}</span>
+          ${t.ready ? `<span class="pg-ready">${t.ready} à coller</span>` : ''}
+          <h3>${esc(t.name)}${t.complete ? ' ✓' : ''}</h3>
+          <span class="muted">${t.stuck}/${t.total} collées · ${t.pct} %</span>
+          <div class="prog"><span style="width:${t.pct}%"></span></div>
+          <div class="dots">${t.riders.slice(0, 40).map(r => `<i class="${stuck.has(r.id) ? 'on' : owned.has(r.id) ? 'rdy' : ''}" style="--rc:${RARITY_COLOR[r.rarity]}"></i>`).join('')}</div>
+        </a>`).join('') : '<p class="muted">Aucune page ne correspond.</p>';
     };
-    const openSlot = el => {
-      const c = el.closest('[data-rid]');
-      if (!c) return;
-      const r = riders.find(x => x.id === +c.dataset.rid);
-      if (!r) return;
-      const n = owned.get(r.id) || 0;
-      showRiderDetail(r, n, n > 0);
-    };
-    $('#af').oninput = draw;
-    $('#agrid').onclick = e => openSlot(e.target);
-    $('#agrid').onkeydown = e => { if (e.key === 'Enter') openSlot(e.target); };
-    draw();
+    $('#aq').oninput = drawTiles;
+    $('#as').oninput = drawTiles;
+    drawTiles();
     return;
   }
 
-  /* ----- Vue d'ensemble : toutes les équipes ----- */
-  const completeTeams = teams.filter(t => t.complete && t.key !== NO_TEAM).length;
-  const realTeams = teams.filter(t => t.key !== NO_TEAM).length;
-  const gpct = riders.length ? Math.round((ownedDistinct / riders.length) * 100) : 0;
-  app.innerHTML = `<h1>Classeur</h1>
-    <p class="lead">Un album par équipe : chaque coureur a sa case. Quand tu possèdes sa carte, elle se colle toute seule dans le classeur. Complète une équipe à 100 % pour débloquer des badges.</p>
-    <div class="panel showcase-head">
-      <div class="stat"><b>${ownedDistinct}/${riders.length}</b><span>cartes collées - ${gpct} %</span></div>
-      <div class="stat"><b>${completeTeams}/${realTeams}</b><span>équipes complètes</span></div>
-      <div class="grow"><div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${gpct}"><span style="width:${gpct}%"></span></div></div>
-    </div>
-    <div class="filters">
-      <label>Rechercher une équipe<input id="aq" placeholder="Ex. UAE ou Visma"></label>
-      <label>Tri<select id="as"><option value="name">Nom</option><option value="pct">Complétion</option><option value="got">Cartes collées</option></select></label>
-    </div>
-    <div class="album-tiles" id="tiles"></div>`;
+  /* ----- Une page de l'album ----- */
+  const t = teams.find(x => x.key === teamKey);
+  if (!t) {
+    app.innerHTML = `<p><a href="#/classeur">← Sommaire</a></p><p class="error">Page introuvable dans le classeur.</p>`;
+    return;
+  }
+  const pos = teams.indexOf(t), prev = teams[pos - 1], next = teams[pos + 1];
+  const dir = window._albumDir || '';
+  window._albumDir = '';
 
-  const drawTiles = () => {
-    const fq = nameKey($('#aq').value), fs = $('#as').value;
-    const list = teams.filter(t => !fq || nameKey(t.name).includes(fq)).sort((a, b) =>
-      (a.key === NO_TEAM ? 1 : 0) - (b.key === NO_TEAM ? 1 : 0)
-      || (fs === 'pct' ? b.pct - a.pct || b.got - a.got : fs === 'got' ? b.got - a.got : 0)
-      || a.name.localeCompare(b.name));
-    $('#tiles').innerHTML = list.length ? list.map(t => `<a class="team-tile ${t.complete ? 'complete' : ''}" href="#/classeur/${encodeURIComponent(t.key)}">
-        <h3>${esc(t.name)}${t.complete ? ' ✓' : ''}</h3>
-        <span class="muted">${t.got}/${t.total} cartes collées - ${t.pct} %</span>
-        <div class="prog"><span style="width:${t.pct}%"></span></div>
-        <div class="dots">${t.riders.slice(0, 40).map(r => `<i class="${owned.has(r.id) ? 'on' : ''}" style="--rc:${RARITY_COLOR[r.rarity]}"></i>`).join('')}</div>
-      </a>`).join('') : '<p class="muted">Aucune équipe ne correspond.</p>';
+  app.innerHTML = `<p class="album-top"><a href="#/classeur">← Sommaire</a></p>
+    <div class="album-book ${dir ? 'dir-' + dir : ''}">
+      <nav class="album-nav">
+        ${prev ? `<a class="pg-arrow" data-dir="prev" href="#/classeur/${enc(prev.key)}">‹ <span>${esc(prev.name)}</span></a>` : '<span></span>'}
+        <span class="muted">Page ${t.page} / ${teams.length}</span>
+        ${next ? `<a class="pg-arrow" data-dir="next" href="#/classeur/${enc(next.key)}"><span>${esc(next.name)}</span> ›</a>` : '<span></span>'}
+      </nav>
+      <article class="album-page" id="apage">
+        <header class="ap-head">
+          <span class="ap-no">PAGE ${t.page}</span>
+          <h2 class="ap-title">${esc(t.name)}</h2>
+          <div class="ap-prog"><b id="apCount"></b><div class="prog"><span id="apBar"></span></div></div>
+        </header>
+        <div class="ap-stamp">PAGE COMPLÈTE !</div>
+        <div class="ap-grid" id="apGrid"></div>
+        <footer class="ap-foot">
+          <button class="btn primary" id="stickAll" type="button" hidden></button>
+          <span class="muted" id="apHint"></span>
+        </footer>
+      </article>
+    </div>`;
+
+  let fresh = new Map();      // coureur -> rang dans l'animation (cartes qu'on vient de coller)
+  let busy = false;
+
+  const slotHTML = r => {
+    const n = String(r.id).padStart(3, '0');
+    if (stuck.has(r.id)) {
+      const i = fresh.get(r.id);
+      const rot = (((r.id * 37) % 7) - 3) * 0.5;
+      return `<div class="slot stuck ${i !== undefined ? 'fresh' : ''}" style="--rot:${rot}deg;--i:${Math.min(i || 0, 12)}">
+        <span class="slot-no">N° ${n}</span>
+        <div class="stk">${cardHTML(r, { cls: 'pick', attrs: `data-rid="${r.id}" tabindex="0"` })}</div></div>`;
+    }
+    if (owned.has(r.id)) {
+      return `<button class="slot ready" type="button" data-stick="${r.id}" aria-label="Coller ${esc(r.name)}, numéro ${n}">
+        <span class="slot-no">N° ${n}</span>
+        <div class="ghost">${cardHTML(r)}</div>
+        <span class="slot-cta">COLLER</span></button>`;
+    }
+    return `<div class="slot empty" data-rid="${r.id}" tabindex="0" role="button" aria-label="Carte manquante ${esc(r.name)}, numéro ${n}">
+      <span class="slot-no">N° ${n}</span>
+      <span class="slot-big">${n}</span>
+      <span class="slot-name">${esc(r.name)}</span>
+      <span class="slot-sub">${flag(r.country)} ${esc(RARITY[r.rarity].label)}</span></div>`;
   };
-  $('#aq').oninput = drawTiles;
-  $('#as').oninput = drawTiles;
-  drawTiles();
+
+  const drawPage = () => {
+    calc(t);
+    $('#apGrid').innerHTML = t.riders.map(slotHTML).join('');
+    $('#apCount').textContent = `${t.stuck} / ${t.total} collées`;
+    $('#apBar').style.width = t.pct + '%';
+    $('#apage').classList.toggle('is-complete', t.complete);
+    const b = $('#stickAll');
+    b.hidden = !t.ready;
+    b.textContent = `✋ Tout coller (${t.ready})`;
+    $('#apHint').textContent = t.ready
+      ? 'Touche une case « COLLER » pour coller la carte, ou colle-les toutes d\'un coup.'
+      : t.complete ? 'Page complète, bravo !' : 'Obtiens les cartes manquantes (boosters, marché) pour les coller ici.';
+  };
+
+  const stick = async ids => {
+    if (busy || !ids.length) return;
+    busy = true;
+    const res = await rpc('stick_cards', { p_rider_ids: ids.slice(0, 200) });
+    if (!res.ok) { busy = false; return; }
+    const wasComplete = t.complete;
+    ids.forEach(id => stuck.add(id));
+    fresh = new Map(ids.map((id, k) => [id, k]));
+    drawPage();
+    if (navigator.vibrate) navigator.vibrate(ids.length > 1 ? [20, 30, 20] : 18);
+    if (!wasComplete && t.complete) setTimeout(() => albumCelebrate($('#apage')), 500 + Math.min(ids.length, 12) * 130);
+    setTimeout(() => { fresh = new Map(); busy = false; }, 900 + Math.min(ids.length, 12) * 130);
+  };
+
+  $('#apGrid').onclick = e => {
+    const s = e.target.closest('[data-stick]');
+    if (s) return stick([+s.dataset.stick]);
+    const c = e.target.closest('[data-rid]');
+    if (!c) return;
+    const r = t.riders.find(x => x.id === +c.dataset.rid);
+    if (r) showRiderDetail(r, owned.get(r.id) || 0, owned.has(r.id));
+  };
+  $('#apGrid').onkeydown = e => {
+    if (e.key !== 'Enter') return;
+    const c = e.target.closest('[data-rid]');
+    if (c) c.click();
+  };
+  $('#stickAll').onclick = () => stick(t.riders.filter(r => owned.has(r.id) && !stuck.has(r.id)).map(r => r.id));
+  drawPage();
+
+  /* Tourner les pages : flèches du clavier, boutons ou balayage sur mobile */
+  const go = (page, d) => { if (page) { window._albumDir = d; location.hash = '#/classeur/' + enc(page.key); } };
+  $$('.pg-arrow').forEach(a => a.addEventListener('click', () => { window._albumDir = a.dataset.dir; }));
+  if (window._albumKey) document.removeEventListener('keydown', window._albumKey);
+  window._albumKey = e => {
+    if (!location.hash.startsWith('#/classeur/') || e.target.closest('input,select,textarea')) return;
+    if (e.key === 'ArrowLeft') go(prev, 'prev');
+    else if (e.key === 'ArrowRight') go(next, 'next');
+  };
+  document.addEventListener('keydown', window._albumKey);
+  let tx = 0, ty = 0;
+  const book = $('.album-book');
+  book.addEventListener('touchstart', e => { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }, { passive: true });
+  book.addEventListener('touchend', e => {
+    const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
+    if (Math.abs(dx) > 80 && Math.abs(dy) < 50) { if (dx > 0) go(prev, 'prev'); else go(next, 'next'); }
+  }, { passive: true });
 }
 
 /* =====================================================================
@@ -2381,130 +2591,6 @@ async function pageMessages() {
 }
 
 /* =====================================================================
-   PAGE : PORTEFEUILLE (solde, points, vitrine de 3 cartes, badges, résultats)
-   ===================================================================== */
-async function pageWallet() {
-  await refreshProfile();
-  const p = state.profile;
-  const [hist, cards, catalog, show] = await Promise.all([
-    q(sb.from('lineups').select('points,coins_earned,races!inner(name,start_at,status)').eq('user_id', state.uid).eq('races.status', 'finished')),
-    myCards(),
-    fetchAll(() => sb.from('riders').select('id,team,country,rarity').order('id')),
-    loadShowcase(state.uid),
-  ]);
-  hist.sort((a, b) => +new Date(b.races.start_at) - +new Date(a.races.start_at));
-  const groups = groupByRider(cards);
-  const favs = show.favs;                                    // 3 emplacements : coureur ou null
-  const ctx = makeBadgeCtx(cards, catalog);
-  const got = show.badges.filter(b => show.unlocked.has(b.id)).length;
-  const countOf = id => groups.find(g => g.rider.id === id)?.cards.length || 0;
-
-  app.innerHTML = `<h1>Portefeuille</h1>
-    <div class="stat-row">
-      <div class="stat"><b>${coin(p.coins)}</b><span>Solde</span></div>
-      <div class="stat"><b>${p.points_total}</b><span>Points au classement UCI</span></div>
-      <div class="stat"><b>${groups.length}</b><span>coureurs différents (${cards.length} cartes)</span></div>
-      <div class="stat"><b>${got}/${show.badges.length}</b><span>badges débloqués</span></div>
-    </div>
-    <p class="row">
-      <a class="btn" href="#/profil/${encodeURIComponent(p.username)}" style="text-decoration:none;display:inline-block">Voir mon profil public</a>
-      <a class="btn" href="#/classeur" style="text-decoration:none;display:inline-block">Ouvrir mon classeur</a>
-    </p>
-
-    <h2 style="margin-top:1.5rem">Ma vitrine</h2>
-    <p class="muted">Expose jusqu'à 3 cartes de ta collection en haut de ton profil public.</p>
-    ${show.missing ? '<div class="panel muted">La vitrine et les badges seront disponibles dès que migration_badges.sql aura été exécuté dans Supabase.</div>' : '<div id="favs"></div>'}
-
-    <h2 style="margin-top:1.5rem">Mes badges</h2>
-    ${show.missing ? '' : badgesGalleryHTML(show.badges, show.unlocked, ctx)}
-
-    <h2 style="margin-top:1.5rem">Mes résultats</h2>
-    ${hist.length ? `<div class="table-wrap"><table><thead><tr><th>Course</th><th>Date</th><th class="num">Points</th><th class="num">Pièces gagnées</th></tr></thead><tbody>
-      ${hist.map(h => `<tr><td>${esc(h.races.name)}</td><td>${fmtDate(h.races.start_at)}</td><td class="num">${h.points}</td><td class="num">+${h.coins_earned}</td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="muted">Aucun résultat pour l\'instant. Compose ton équipe dans l\'onglet Équipe.</p>'}
-    <h2 style="margin-top:1.5rem">Barème</h2>
-    <div class="panel">
-      <p>Les ${MAX_POSITION} premiers de chaque course rapportent des points de base : 1<sup>er</sup> : ${POSITION_POINTS[0]}, 2<sup>e</sup> : ${POSITION_POINTS[1]}, 3<sup>e</sup> : ${POSITION_POINTS[2]}, puis une baisse marquée jusqu'au 10<sup>e</sup> (${POSITION_POINTS[9]}) et plus douce jusqu'au ${MAX_POSITION}<sup>e</sup> (${POSITION_POINTS[MAX_POSITION - 1]}). Au-delà : 0.</p>
-       <p>La rareté d'une carte ne change pas les points. Capitaine ${fmtMult(CAPTAIN_MULT)} s'il termine dans le Top ${CAPTAIN_TOP}. Coefficient de prestige de la course : ${Object.values(TIERS).map(t => `${t.label} (${t.long}) ${fmtMult(t.mult)}`).join(', ')}. Les cartes mythiques vintage (coureurs retraités) rapportent un bonus fixe de ${MYTHIC_BONUS} points, multiplié par le coefficient de la course. 1 point = 1 pièce.</p>
-      <details><summary><b>Tableau complet</b></summary>${baremeTable()}</details>
-    </div>`;
-
-  if (show.missing) return;
-
-  /* ----- Vitrine : 3 emplacements modifiables ----- */
-  const drawFavs = () => {
-    $('#favs').innerHTML = `<div class="fav-grid">${favs.map((r, i) => `<div class="fav-slot">${r
-      ? `<div class="card-wrap">${cardHTML(r, { cls: 'pick', attrs: `data-fav-detail="${i}" tabindex="0"` })}</div>
-         <div class="btn-row"><button class="btn small" data-fav-change="${i}">Changer</button><button class="btn small danger" data-fav-clear="${i}">Retirer</button></div>`
-      : `<button class="fav-empty" data-fav-change="${i}"><div><span>＋</span><br>Ajouter une carte</div></button>`}</div>`).join('')}</div>`;
-  };
-  const saveFavs = async next => {
-    const r = await rpc('set_favorites', { p_rider_ids: next.map(x => (x ? x.id : null)) });
-    if (!r.ok) return false;
-    next.forEach((x, i) => { favs[i] = x; });
-    drawFavs();
-    return true;
-  };
-  const pickFav = slot => {
-    const taken = new Set(favs.filter((r, i) => r && i !== slot).map(r => r.id));
-    const m = openModal(`<h3>Choisir une carte pour l'emplacement ${slot + 1}</h3>
-      <div class="filters">
-        <label>Rareté<select id="pfr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}</select></label>
-        <label>Recherche<input id="pfq" placeholder="Nom du coureur"></label>
-      </div>
-      <div class="cards" id="pgrid"></div>
-      <div class="row"><button class="btn" data-x>Fermer</button></div>`, { wide: true });
-    const draw = () => {
-      const fr = $('#pfr', m.box).value, fq = $('#pfq', m.box).value.toLowerCase();
-      const list = groups.filter(g => !taken.has(g.rider.id) && (!fr || g.rider.rarity === fr) && g.rider.name.toLowerCase().includes(fq))
-        .sort((a, b) => rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity) || a.rider.name.localeCompare(b.rider.name));
-      $('#pgrid', m.box).innerHTML = list.length
-        ? list.map(g => `<div class="card-wrap">${cardHTML(g.rider, { cls: 'pick', attrs: `data-pick="${g.rider.id}" tabindex="0"`, count: g.cards.length })}</div>`).join('')
-        : '<p class="muted">Aucune carte disponible.</p>';
-    };
-    const choose = async el => {
-      const c = el.closest('[data-pick]');
-      if (!c) return;
-      const g = groups.find(x => x.rider.id === +c.dataset.pick);
-      if (!g) return;
-      const next = [...favs];
-      next[slot] = g.rider;
-      if (await saveFavs(next)) m.close();
-    };
-    $('#pfr', m.box).oninput = draw;
-    $('#pfq', m.box).oninput = draw;
-    $('#pgrid', m.box).onclick = e => choose(e.target);
-    $('#pgrid', m.box).onkeydown = e => { if (e.key === 'Enter') choose(e.target); };
-    $('[data-x]', m.box).onclick = m.close;
-    draw();
-  };
-  $('#favs').onclick = async e => {
-    const b = e.target.closest('button');
-    if (b && b.dataset.favChange !== undefined) return pickFav(+b.dataset.favChange);
-    if (b && b.dataset.favClear !== undefined) {
-      const next = [...favs];
-      next[+b.dataset.favClear] = null;
-      await saveFavs(next);
-      return;
-    }
-    const d = e.target.closest('[data-fav-detail]');
-    if (d) {
-      const r = favs[+d.dataset.favDetail];
-      if (r) showRiderDetail(r, countOf(r.id));
-    }
-  };
-  $('#favs').onkeydown = e => {
-    if (e.key !== 'Enter') return;
-    const d = e.target.closest('[data-fav-detail]');
-    if (d) {
-      const r = favs[+d.dataset.favDetail];
-      if (r) showRiderDetail(r, countOf(r.id));
-    }
-  };
-  drawFavs();
-}
-
-/* =====================================================================
    PAGE : CLASSEMENT UCI (avec les badges UCI à côté des pseudos)
    ===================================================================== */
 async function pageRanking() {
@@ -2514,6 +2600,7 @@ async function pageRanking() {
     loadUciBadges(),
   ]);
   /* Badges par pseudo (le classement d'une course ne fournit que le pseudo) */
+  await loadAvatars(rows.map(r => r.id));
   const holderNames = uci.byUser.size ? await usernames([...uci.byUser.keys()]) : {};
   const byName = new Map();
   uci.byUser.forEach((list, id) => { if (holderNames[id]) byName.set(holderNames[id], list); });
@@ -2541,52 +2628,189 @@ async function pageRanking() {
 }
 
 /* =====================================================================
-   PAGE : PROFIL PUBLIC (badges UCI, vitrine, badges, collection)
+   PAGE : PROFIL (photo, stats, vitrine, badges, collection)
+   Le profil du joueur connecté contient aussi l'ancien « Portefeuille » :
+   solde, résultats de course, barème, vitrine modifiable, progression des badges.
    ===================================================================== */
 async function pageProfile(username) {
-  if (!username) username = state.profile.username;
+  if (!username || username === 'moi') username = state.profile.username;
   const p = await q(sb.from('public_profiles').select('*').eq('username', username.toLowerCase()).maybeSingle());
   if (!p) { app.innerHTML = '<p class="error">Joueur introuvable.</p>'; return; }
-  const [cards, ahead, show, uci] = await Promise.all([
+  const mine = p.id === state.uid;
+  if (mine) await refreshProfile();
+
+  const [cards, ahead, show, uci, hist, catalog] = await Promise.all([
     q(sb.from('user_cards').select('id,rider_id,variant,acquired_at,riders(*)').eq('owner_id', p.id)),
     sb.from('public_profiles').select('id', { count: 'exact', head: true }).gt('points_total', p.points_total),
     loadShowcase(p.id),
     loadUciBadges(p.id),
+    mine ? q(sb.from('lineups').select('points,coins_earned,races!inner(name,start_at,status)').eq('user_id', state.uid).eq('races.status', 'finished')) : Promise.resolve([]),
+    mine ? fetchAll(() => sb.from('riders').select('id,team,country,rarity').order('id')) : Promise.resolve([]),
+    loadAvatars([p.id]),
   ]);
   const uciList = uci.byUser.get(p.id) || [];
-  const counts = Object.fromEntries(RARITY_ORDER.map(r => [r, cards.filter(c => c.riders.rarity === r).length]));
-  const mine = p.id === state.uid;
+  hist.sort((a, b) => +new Date(b.races.start_at) - +new Date(a.races.start_at));
+  const groups = groupByRider(cards);
+  const favs = show.favs;                                      // 3 emplacements : coureur ou null
+  const ctx = mine ? makeBadgeCtx(cards, catalog) : null;
   const got = show.badges.filter(b => show.unlocked.has(b.id)).length;
-  app.innerHTML = `<h1>${esc(p.username)}${uciInline(uciList)}</h1>
+  const counts = Object.fromEntries(RARITY_ORDER.map(r => [r, cards.filter(c => c.riders.rarity === r).length]));
+  const countOf = id => groups.find(g => g.rider.id === id)?.cards.length || 0;
+  const hasPhoto = !!state.avatars.get(p.id);
+  const rank = (ahead.count ?? 0) + 1;
+
+  app.innerHTML = `
+    <section class="panel prof-head">
+      <div class="prof-avatar">${avatarHTML(p.id, p.username, 'xl')}
+        ${mine ? '<button class="prof-cam" id="avBtn" type="button" title="Changer ma photo" aria-label="Changer ma photo">📷</button><input type="file" id="avFile" accept="image/*" hidden>' : ''}</div>
+      <div class="prof-info">
+        <h1>${esc(p.username)}${uciInline(uciList)}</h1>
+        <p class="muted">${rank}<sup>e</sup> au classement · ${p.points_total} points</p>
+        ${mine ? `<div class="row">
+          <button class="btn small" id="avChange" type="button">${hasPhoto ? 'Changer ma photo' : 'Ajouter une photo'}</button>
+          ${hasPhoto ? '<button class="btn small danger" id="avDel" type="button">Retirer la photo</button>' : ''}
+          <button class="btn small" id="logout2" type="button">Se déconnecter</button></div>` : ''}
+      </div>
+    </section>
+
     <div class="stat-row">
-      <div class="stat"><b>${(ahead.count ?? 0) + 1}<sup style="font-size:.5em">e</sup></b><span>au classement</span></div>
-      <div class="stat"><b>${p.points_total}</b><span>points</span></div>
-      <div class="stat"><b>${cards.length}</b><span>cartes (${groupByRider(cards).length} coureurs)</span></div>
+      ${mine ? `<div class="stat"><b>${coin(state.profile.coins)}</b><span>Solde</span></div>` : ''}
+      <div class="stat"><b>${p.points_total}</b><span>points au classement UCI</span></div>
+      <div class="stat"><b>${cards.length}</b><span>cartes (${groups.length} coureurs)</span></div>
       ${show.missing ? '' : `<div class="stat"><b>${got}/${show.badges.length}</b><span>badges</span></div>`}
     </div>
-    <p class="muted">${RARITY_ORDER.slice().reverse().filter(r => counts[r]).map(r => `${counts[r]} ${RARITY[r].label.toLowerCase()}${counts[r] > 1 ? 's' : ''}`).join(', ') || 'Vitrine vide.'}</p>
+    <p class="muted">${RARITY_ORDER.slice().reverse().filter(r => counts[r]).map(r => `${counts[r]} ${RARITY[r].label.toLowerCase()}${counts[r] > 1 ? 's' : ''}`).join(', ') || 'Aucune carte pour le moment.'}</p>
+
     ${uci.missing ? '' : `<h2 style="margin-top:1.5rem">Badges UCI</h2>
       ${uciList.length
         ? `<div class="badges-grid">${uciList.map(uciTileHTML).join('')}</div>`
         : '<p class="muted">Aucun badge UCI pour le moment. Les badges de Leader du mois et de Champion de l\'année sont décernés automatiquement aux meilleurs joueurs du classement.</p>'}`}
-    ${show.missing ? '' : `<h2 style="margin-top:1.5rem">Cartes favorites</h2>
-      ${mine ? '<p><a href="#/portefeuille"><b>Modifier ma vitrine</b></a></p>' : ''}
-      <div id="favs">${favsReadonlyHTML(show.favs)}</div>
-      <h2 style="margin-top:1.5rem">Badges</h2>
-      ${badgesGalleryHTML(show.badges, show.unlocked, null)}`}
+
+    <h2 style="margin-top:1.5rem">${mine ? 'Ma vitrine' : 'Cartes favorites'}</h2>
+    ${mine ? '<p class="muted">Expose jusqu\'à 3 cartes de ta collection en haut de ton profil public.</p>' : ''}
+    ${show.missing
+      ? (mine ? '<div class="panel muted">La vitrine et les badges seront disponibles dès que migration_badges.sql aura été exécuté dans Supabase.</div>' : '')
+      : `<div id="favs">${mine ? '' : favsReadonlyHTML(favs)}</div>`}
+
+    ${show.missing ? '' : `<h2 style="margin-top:1.5rem">${mine ? 'Mes badges' : 'Badges'}</h2>
+      ${badgesGalleryHTML(show.badges, show.unlocked, ctx)}`}
+
+    ${mine ? `<h2 style="margin-top:1.5rem">Mes résultats</h2>
+      ${hist.length ? `<div class="table-wrap"><table><thead><tr><th>Course</th><th>Date</th><th class="num">Points</th><th class="num">Pièces gagnées</th></tr></thead><tbody>
+        ${hist.map(h => `<tr><td>${esc(h.races.name)}</td><td>${fmtDate(h.races.start_at)}</td><td class="num">${h.points}</td><td class="num">+${h.coins_earned}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucun résultat pour l\'instant. Compose ton équipe dans l\'onglet Équipe.</p>'}
+      <h2 style="margin-top:1.5rem">Barème</h2>
+      <div class="panel">
+        <p>Les ${MAX_POSITION} premiers de chaque course rapportent des points de base : 1<sup>er</sup> : ${POSITION_POINTS[0]}, 2<sup>e</sup> : ${POSITION_POINTS[1]}, 3<sup>e</sup> : ${POSITION_POINTS[2]}, puis une baisse marquée jusqu'au 10<sup>e</sup> (${POSITION_POINTS[9]}) et plus douce jusqu'au ${MAX_POSITION}<sup>e</sup> (${POSITION_POINTS[MAX_POSITION - 1]}). Au-delà : 0.</p>
+        <p>La rareté d'une carte ne change pas les points. Capitaine ${fmtMult(CAPTAIN_MULT)} s'il termine dans le Top ${CAPTAIN_TOP}. Coefficient de prestige de la course : ${Object.values(TIERS).map(t => `${t.label} (${t.long}) ${fmtMult(t.mult)}`).join(', ')}. 1 point = 1 pièce.</p>
+        <details><summary><b>Tableau complet</b></summary>${baremeTable()}</details>
+      </div>` : ''}
+
     <h2 style="margin-top:1.5rem">Collection</h2>
     <div id="col"></div>`;
+
+  /* ----- Photo de profil et déconnexion ----- */
+  if (mine) {
+    const pick = () => $('#avFile').click();
+    $('#avBtn').onclick = pick;
+    $('#avChange').onclick = pick;
+    $('#avFile').onchange = async e => {
+      const ok = await changeAvatar(e.target.files[0]);
+      e.target.value = '';
+      if (ok) pageProfile(p.username);
+    };
+    const del = $('#avDel');
+    if (del) del.onclick = async () => { if (await removeAvatar()) pageProfile(p.username); };
+    $('#logout2').onclick = () => sb.auth.signOut();
+  }
+
+  /* ----- Vitrine en lecture seule (profil d'un autre joueur) ----- */
   const favBox = $('#favs');
-  if (favBox) {
+  if (favBox && !mine) {
     const openFav = el => {
       const c = el.closest('[data-fav-rid]');
       if (!c) return;
-      const r = show.favs.find(x => x && x.id === +c.dataset.favRid);
+      const r = favs.find(x => x && x.id === +c.dataset.favRid);
       if (r) showRiderDetail(r, cards.filter(x => x.rider_id === r.id).length);
     };
     favBox.onclick = e => openFav(e.target);
     favBox.onkeydown = e => { if (e.key === 'Enter') openFav(e.target); };
   }
+
+  /* ----- Vitrine modifiable : 3 emplacements (mon profil) ----- */
+  if (mine && favBox) {
+    const drawFavs = () => {
+      favBox.innerHTML = `<div class="fav-grid">${favs.map((r, i) => `<div class="fav-slot">${r
+        ? `<div class="card-wrap">${cardHTML(r, { cls: 'pick', attrs: `data-fav-detail="${i}" tabindex="0"` })}</div>
+           <div class="btn-row"><button class="btn small" data-fav-change="${i}">Changer</button><button class="btn small danger" data-fav-clear="${i}">Retirer</button></div>`
+        : `<button class="fav-empty" data-fav-change="${i}"><div><span>＋</span><br>Ajouter une carte</div></button>`}</div>`).join('')}</div>`;
+    };
+    const saveFavs = async next => {
+      const r = await rpc('set_favorites', { p_rider_ids: next.map(x => (x ? x.id : null)) });
+      if (!r.ok) return false;
+      next.forEach((x, i) => { favs[i] = x; });
+      drawFavs();
+      return true;
+    };
+    const pickFav = slot => {
+      const taken = new Set(favs.filter((r, i) => r && i !== slot).map(r => r.id));
+      const m = openModal(`<h3>Choisir une carte pour l'emplacement ${slot + 1}</h3>
+        <div class="filters">
+          <label>Rareté<select id="pfr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}</select></label>
+          <label>Recherche<input id="pfq" placeholder="Nom du coureur"></label>
+        </div>
+        <div class="cards" id="pgrid"></div>
+        <div class="row"><button class="btn" data-x>Fermer</button></div>`, { wide: true });
+      const draw = () => {
+        const fr = $('#pfr', m.box).value, fq = $('#pfq', m.box).value.toLowerCase();
+        const list = groups.filter(g => !taken.has(g.rider.id) && (!fr || g.rider.rarity === fr) && g.rider.name.toLowerCase().includes(fq))
+          .sort((a, b) => rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity) || a.rider.name.localeCompare(b.rider.name));
+        $('#pgrid', m.box).innerHTML = list.length
+          ? list.map(g => `<div class="card-wrap">${cardHTML(g.rider, { cls: 'pick', attrs: `data-pick="${g.rider.id}" tabindex="0"`, count: g.cards.length })}</div>`).join('')
+          : '<p class="muted">Aucune carte disponible.</p>';
+      };
+      const choose = async el => {
+        const c = el.closest('[data-pick]');
+        if (!c) return;
+        const g = groups.find(x => x.rider.id === +c.dataset.pick);
+        if (!g) return;
+        const next = [...favs];
+        next[slot] = g.rider;
+        if (await saveFavs(next)) m.close();
+      };
+      $('#pfr', m.box).oninput = draw;
+      $('#pfq', m.box).oninput = draw;
+      $('#pgrid', m.box).onclick = e => choose(e.target);
+      $('#pgrid', m.box).onkeydown = e => { if (e.key === 'Enter') choose(e.target); };
+      $('[data-x]', m.box).onclick = m.close;
+      draw();
+    };
+    favBox.onclick = async e => {
+      const b = e.target.closest('button');
+      if (b && b.dataset.favChange !== undefined) return pickFav(+b.dataset.favChange);
+      if (b && b.dataset.favClear !== undefined) {
+        const next = [...favs];
+        next[+b.dataset.favClear] = null;
+        await saveFavs(next);
+        return;
+      }
+      const d = e.target.closest('[data-fav-detail]');
+      if (d) {
+        const r = favs[+d.dataset.favDetail];
+        if (r) showRiderDetail(r, countOf(r.id));
+      }
+    };
+    favBox.onkeydown = e => {
+      if (e.key !== 'Enter') return;
+      const d = e.target.closest('[data-fav-detail]');
+      if (d) {
+        const r = favs[+d.dataset.favDetail];
+        if (r) showRiderDetail(r, countOf(r.id));
+      }
+    };
+    drawFavs();
+  }
+
   if (cards.length) mountCollection($('#col'), cards);
   else $('#col').innerHTML = '<p class="muted">Collection vide.</p>';
 }
