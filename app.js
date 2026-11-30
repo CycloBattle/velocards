@@ -187,7 +187,8 @@ const MONTHS_FR = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin', 'Juill
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const coin = n => `${Number(n).toLocaleString('fr-FR')} 🪙`;
+const COIN_SRC = 'img/coin.png';   // ton icône de monnaie (PNG ou SVG transparent, environ 64 x 64 px)
+const coin = n => `${Number(n).toLocaleString('fr-FR')}<img class="coin-ico" src="${COIN_SRC}" alt="pièces" onerror="this.replaceWith(document.createTextNode(' 🪙'))">`;
 const fmtDate = d => new Date(d).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
 const flag = cc => (cc && cc.length === 2)
   ? String.fromCodePoint(...[...cc.toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : '🏁';
@@ -893,7 +894,7 @@ function renderAuth(mode = 'login') {
    COQUE + ROUTEUR
    ===================================================================== */
 const NAV = [
-  ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
+  ['boutique', 'Boutique'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
   ['transferts', 'Transferts'], ['messages', 'Messagerie'],
   ['classement', 'Classement UCI'],
 ];
@@ -919,7 +920,7 @@ function renderShell() {
 }
 
 function updateChrome() {
-  const w = $('#wallet'); if (w && state.profile) w.textContent = coin(state.profile.coins);
+  const w = $('#wallet'); if (w && state.profile) w.innerHTML = coin(state.profile.coins);
   const b = $('[data-badge="messages"]');
   if (b) { b.hidden = !state.unread; b.textContent = state.unread; }
   const d = $('[data-badge="recompenses"]');
@@ -938,8 +939,10 @@ async function pageWalletRedirect() {
 }
 /* Les collections sont maintenant dans le Classeur */
 async function pageVariantsRedirect() { location.replace('#/classeur'); }
+/* La page Récompenses n'existe plus : les boosters gratuits sont dans la Boutique */
+async function pageRewardsRedirect() { location.replace('#/boutique'); }
 const ROUTES = {
-  boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, variantes: pageVariantsRedirect, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
+  boutique: pageShop, recompenses: pageRewardsRedirect, collection: pageCollection, classeur: pageAlbum, variantes: pageVariantsRedirect, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
   messages: pageMessages, portefeuille: pageWalletRedirect, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
 };
 
@@ -1018,6 +1021,24 @@ function bindStock(refresh) {
    3. Offres spéciales (cartes vendues à l'unité)
    ===================================================================== */
 let shopTimer = null;
+let freeTimer = null;
+
+/* « 08 h 40 min » */
+const fmtHM = s => {
+  const m = Math.max(1, Math.ceil(s / 60));
+  return `${String(Math.floor(m / 60)).padStart(2, '0')} h ${String(m % 60).padStart(2, '0')} min`;
+};
+
+/* Boosters gratuits : 2 charges. targets = moments où chaque charge sera prête (heure du serveur) */
+async function loadFreePacks() {
+  try {
+    const { data, error } = await sb.rpc('free_pack_status');
+    if (error) throw error;
+    return { ok: true, targets: data.slots.map(s => Date.now() + s * 1000) };
+  } catch (e) {
+    return { ok: false, targets: [Infinity, Infinity] };   // SQL pas encore installé : seulement l'achat
+  }
+}
 
 /* Probabilités normalisées d'une composition : [{ rarity, pct }] (rarétés à 0 % masquées) */
 function compOdds(comp) {
@@ -1096,9 +1117,11 @@ async function showEphInfo(b) {
 
 async function pageShop() {
   if (shopTimer) { clearInterval(shopTimer); shopTimer = null; }
+  if (freeTimer) { clearInterval(freeTimer); freeTimer = null; }
 
   let stock = [];
   try { stock = await myBoosters(); } catch (e) { stock = []; }
+  let free = await loadFreePacks();
 
   let eph = [], offers = [], shopMissing = false;
   const owned = new Map();                     // rider_id -> nombre d'exemplaires possédés
@@ -1151,9 +1174,6 @@ async function pageShop() {
 
   app.innerHTML = `<h1>Boutique</h1>
     <p class="lead">Boosters à durée limitée, boosters permanents et cartes à l'unité. Chaque booster contient des cartes de coureurs : aligne-les avant les courses pour gagner des pièces.</p>
-    ${state.dailyAvailable ? `<div class="panel row">
-      <div class="grow"><b>Ton booster gratuit du jour t'attend !</b></div>
-      <a class="btn primary" href="#/recompenses" style="text-decoration:none">Aller aux récompenses</a></div>` : ''}
     ${shopMissing && state.profile.is_admin ? `<div class="panel"><b class="error">Tables de la boutique introuvables.</b>
       <span class="muted"> Exécute migration_shop.sql dans Supabase pour activer les boosters éphémères et les offres spéciales.</span></div>` : ''}
     ${stockHTML(stock)}
@@ -1164,9 +1184,22 @@ async function pageShop() {
       <div class="boosters">${ephHTML}</div></section>` : ''}
 
     <section class="shop-sec">
-      <h2>Boosters permanents</h2>
-      <p class="sub">Toujours disponibles. Chaque booster contient ${BOOSTER_CARDS} cartes. Clique sur « ℹ️ Voir les probabilités » pour connaître ta chance exacte, par booster et par carte, pour chaque rareté.</p>
-      <div class="boosters">${Object.entries({ gold: BOOSTERS.gold }).map(([k, b]) => `
+      <h2>Booster</h2>
+      <div class="boosters">
+        <article class="pack pack-gold">
+          <span class="pack-tag">BOOSTER</span>
+          <button class="pack-info" type="button" data-rates="gold" aria-label="Voir les probabilités" title="${esc(ratesTitle())}">ℹ️</button>
+          <h3 class="pack-title">${esc(BOOSTER_NAME)}</h3>
+          <div class="foil"><span>${esc(BOOSTER_NAME)}</span><img src="img/boosters/gold.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+          <div class="pack-actions fp-panel">
+            ${free.ok ? '<div class="fp-row" id="freePacks"></div>' : ''}
+            <div class="fp-btns">
+              ${free.ok ? '<button class="btn primary" id="freeOpen" type="button">Ouvrir gratuitement</button>' : ''}
+              <button class="btn ${free.ok ? '' : 'primary'}" data-open="gold" type="button">Acheter · ${coin(BOOSTER_PRICE)}</button>
+            </div>
+          </div>
+        </article>
+      </div></section>
         <article class="pack pack-${k}">
           <span class="pack-tag">BOOSTER</span>
           <h3 class="pack-title">${b.name}</h3>
@@ -1185,17 +1218,49 @@ async function pageShop() {
 
   bindStock(() => pageShop());
 
-  /* ----- Boosters permanents : probabilités et ouverture ----- */
-  $$('[data-rates]').forEach(btn => btn.onclick = () => showBoosterRates(btn.dataset.rates));
+   /* ----- Boosters gratuits : 2 charges, rechargées 24 h après chaque ouverture ----- */
+  const drawFree = () => {
+    const box = $('#freePacks');
+    if (!box) return;
+    const now = Date.now();
+    const left = free.targets.map(t => Math.max(0, Math.ceil((t - now) / 1000))).sort((a, b) => a - b);
+    const ready = left.filter(s => s <= 0).length;
+    const next = left.find(s => s > 0) || 0;
+    box.innerHTML = `<span class="fp-icons" aria-hidden="true">${left.map(s => `<span class="fp-pack ${s <= 0 ? 'on' : 'used'}"><img src="img/icons/booster-mini.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></span>`).join('')}</span>
+      <span class="fp-text">${ready >= left.length ? 'MAX' : `⏱ ${fmtHM(next)}`}</span>`;
+    box.title = ready
+      ? `${ready} booster${ready > 1 ? 's' : ''} gratuit${ready > 1 ? 's' : ''} disponible${ready > 1 ? 's' : ''}`
+      : `Prochain booster gratuit dans ${fmtHM(next)}`;
+    const b = $('#freeOpen');
+    if (b) { b.disabled = ready === 0; b.textContent = ready ? `Ouvrir gratuitement (${ready})` : 'Gratuit : en recharge'; }
+  };
+  if (free.ok) {
+    drawFree();
+    freeTimer = setInterval(() => {
+      if (!$('#freePacks')) { clearInterval(freeTimer); freeTimer = null; return; }
+      drawFree();
+    }, 10000);
+  }
+  const freeBtn = $('#freeOpen');
+  if (freeBtn) freeBtn.onclick = async () => {
+    freeBtn.disabled = true;
+    const r = await rpc('open_free_booster');
+    free = await loadFreePacks();
+    drawFree();
+    if (r.ok) showReveal('gold', r.data);
+  };
+
+  /* ----- Booster acheté ----- */
+  $$('[data-rates]').forEach(btn => btn.onclick = () => showBoosterRates());
   $$('[data-open]').forEach(btn => btn.onclick = async () => {
-    const type = btn.dataset.open;
-    if (state.profile.coins < BOOSTERS[type].price) return toast('Pas assez de pièces pour ce booster.', 'error');
+    if (state.profile.coins < BOOSTER_PRICE) return toast('Pas assez de pièces pour ce booster.', 'error');
+    if (!await confirmBox(`Acheter un booster pour ${BOOSTER_PRICE} pièces ?`, 'Acheter')) return;
     $$('[data-open]').forEach(b => b.disabled = true);
-    const r = await rpc('open_booster', { p_type: type });
+    const r = await rpc('open_booster', { p_type: 'gold' });
     $$('[data-open]').forEach(b => b.disabled = false);
     if (!r.ok) return;
     await refreshProfile();
-    showReveal(type, r.data);
+    showReveal('gold', r.data);
   });
 
   /* ----- Boosters éphémères : contenu et achat ----- */
@@ -1563,99 +1628,6 @@ function showReveal(type, cards, title) {
   cut.addEventListener('pointercancel', end);
   handle.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); auto(); } });
   $('#pkAuto', ov).onclick = auto;
-}
-
-/* =====================================================================
-   PAGE : RÉCOMPENSES QUOTIDIENNES
-   Dimanche à vendredi : 1 booster Bronze gratuit. Samedi : 1 booster Argent.
-   Le jour change à minuit (heure de Paris). Tout est décidé par le serveur.
-   ===================================================================== */
-async function pageRewards() {
-  const draw = async () => {
-    const [st, stock] = await Promise.all([fetchDaily(), myBoosters()]);
-    state.dailyAvailable = !st.claimed;
-    updateChrome();
-
-    const todayType = dailyType(st.dow);
-    const tomorrowType = dailyType((st.dow + 1) % 7);
-    const base = new Date(st.today + 'T00:00:00Z');
-    const days = Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(base.getTime() + (i - st.dow) * 864e5);
-      const iso = d.toISOString().slice(0, 10);
-      let status;
-      if (iso < st.today) status = st.claimed_dates.includes(iso) ? 'done' : 'missed';
-      else if (iso === st.today) status = st.claimed ? 'done' : 'available';
-      else status = 'future';
-      return { i, iso, num: d.getUTCDate(), type: dailyType(i), status };
-    });
-
-    const hero = st.claimed
-      ? `<div class="panel daily-hero">
-          <span class="dpack ${todayType} big"></span>
-          <div class="info">
-            <h2>Récompense du jour réclamée ✓</h2>
-            <p class="muted">Reviens demain ! Ton prochain booster : <b>${BOOSTERS[tomorrowType].name}</b>.</p>
-            <p class="muted" style="margin:0">Prochaine récompense dans</p>
-            <div class="countdown" id="countdown">--:--:--</div>
-          </div>
-          <button class="btn big" disabled>Déjà réclamé</button>
-        </div>`
-      : `<div class="panel daily-hero ready">
-          <span class="dpack ${todayType} big"></span>
-          <div class="info">
-            <h2>${WEEKDAYS_LONG[st.dow]} : ${BOOSTERS[todayType].name} offert</h2>
-            <p class="muted">Un booster gratuit chaque jour.</p>
-            <p class="muted" style="margin:0">À réclamer avant minuit (encore)</p>
-            <div class="countdown" id="countdown">--:--:--</div>
-          </div>
-          <button class="btn primary big pulse" id="claim">Réclamer mon booster</button>
-        </div>`;
-
-    app.innerHTML = `<h1>Récompenses</h1>
-      <p class="lead">Connecte-toi chaque jour pour récupérer un booster gratuit. Le compteur repart à zéro à minuit, heure de Paris.</p>
-      ${hero}
-      <h2>Cette semaine</h2>
-      <div class="week">${days.map(d => `
-        <div class="day ${d.status === 'available' ? 'today' : ''} ${d.iso === st.today ? 'today' : ''} ${d.status === 'done' ? 'done' : ''} ${d.status === 'missed' ? 'missed' : ''} ${d.i === 6 ? 'sat' : ''}">
-          ${d.status === 'done' ? '<span class="tick" aria-hidden="true">✓</span>' : ''}
-          <span class="dn">${WEEKDAYS[d.i]}</span>
-          <span class="dd">${d.num}</span>
-          <span class="dpack ${d.type}"></span>
-          <span class="st">${d.status === 'done' ? 'Réclamé' : d.status === 'available' ? 'À réclamer' : d.status === 'missed' ? 'Manqué' : '&nbsp;'}</span>
-        </div>`).join('')}</div>
-      ${stockHTML(stock)}`;
-
-    bindStock(() => draw().catch(e => { app.innerHTML = `<p class="error">Erreur : ${esc(e.message || e)}</p>`; }));
-
-    const claimBtn = $('#claim');
-    if (claimBtn) {
-      claimBtn.onclick = async () => {
-        claimBtn.disabled = true;
-        const r = await rpc('claim_daily');
-        if (r.ok) toast(`${BOOSTERS[r.data.type].name} ajouté à ton stock !`, 'ok');
-        await draw();
-      };
-    }
-
-    /* Compte à rebours jusqu'à minuit (heure de Paris), basé sur l'heure du serveur */
-    const el = $('#countdown');
-    if (el) {
-      const target = Date.now() + st.seconds_left * 1000;
-      const tick = () => {
-        if (!document.body.contains(el)) { clearInterval(timer); return; }
-        const left = Math.ceil((target - Date.now()) / 1000);
-        if (left <= 0) {
-          clearInterval(timer);
-          draw().catch(() => {});
-          return;
-        }
-        el.textContent = fmtClock(left);
-      };
-      const timer = setInterval(tick, 1000);
-      tick();
-    }
-  };
-  await draw();
 }
 
 /* =====================================================================
@@ -3963,12 +3935,20 @@ async function pageAdmin(tab = 'general') {
 
   /* ----- Suppression d'un coureur (avec confirmation) ----- */
   const deleteRider = async r => {
-    if (!await confirmBox(`Supprimer définitivement ${r.name} du catalogue ?`, 'Supprimer')) return;
+    let n = 0;
+    try {
+      const { count } = await sb.from('user_cards').select('id', { count: 'exact', head: true }).eq('rider_id', r.id);
+      n = count || 0;
+    } catch (e) { n = 0; }
+    const msg = n
+      ? `Supprimer définitivement ${r.name} ? ${n} exemplaire${n > 1 ? 's' : ''} détenu${n > 1 ? 's' : ''} par des joueurs ${n > 1 ? 'seront supprimés' : 'sera supprimé'}, ainsi que les annonces, vitrines et classeurs concernés. Les équipes à venir qui l'utilisent seront supprimées. Les joueurs seront prévenus.`
+      : `Supprimer définitivement ${r.name} du catalogue ?`;
+    if (!await confirmBox(msg, 'Supprimer')) return;
     const res = await rpc('admin_delete_rider', { p_id: r.id });
     if (res.ok) {
       riders = riders.filter(x => x.id !== r.id);
       rebuildLookups(); drawManage(); drawVisuals();
-      toast('Coureur supprimé.', 'ok');
+      toast(res.data ? `Carte supprimée (${res.data} exemplaire${res.data > 1 ? 's' : ''} retiré${res.data > 1 ? 's' : ''}).` : 'Carte supprimée.', 'ok');
     }
   };
 
