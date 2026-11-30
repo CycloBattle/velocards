@@ -1335,3 +1335,56 @@ tr.me td { background: rgba(242,84,18,.14); }
 @media (prefers-reduced-motion: reduce) {
   .slot.fresh .stk, .slot.fresh::after, .slot.ready, .pg-ready, .album-book .album-page, .confetti i { animation: none !important; }
 }
+
+/* =====================================================================
+   COLLECTIONS (Winter), CARTES SPÉCIALES, RARETÉ GOLD
+   ===================================================================== */
+
+/* Carte d'une collection : l'image est la carte entière (nom, drapeau, logo déjà dessinés) */
+.card.fa.has-variant .bib, .card.fa.has-variant .flag { display: none; }
+.card.fa.has-variant:not(.v-fallback) .v-fx,
+.card.fa.has-variant:not(.v-fallback) .v-tag,
+.card.fa.has-variant:not(.v-fallback) .mono,
+.card.fa.has-variant:not(.v-fallback) .fa-art::after { display: none; }
+.card.fa.has-variant:not(.v-fallback) .fa-art img { filter: none; object-position: center; }
+.card.fa.has-variant { box-shadow: 0 0 0 2px var(--vc), 0 8px 24px color-mix(in srgb, var(--vc) 40%, transparent); }
+
+/* Vélos, bidons, photos d'équipe */
+.card.fa.is-material .bib, .card.fa.is-material .flag { display: none; }
+.card.fa.is-material .fa-art .mono { font-size: 2.4rem; opacity: .55; }
+.card.fa.land { aspect-ratio: 7 / 5; }
+
+/* Rareté Gold : anciens coureurs */
+.r-gold { --r: #D9A326; --rs: #FFF1C2; }
+.card.fa.r-gold {
+  --rb: #FFD34D; --foil: .9; border-color: transparent;
+  background: linear-gradient(#0B1020, #0B1020) padding-box,
+              linear-gradient(135deg, #FFE9A0, #D9A326 35%, #FFF4C2 55%, #B8801A 78%, #FFE9A0) border-box;
+  box-shadow: 0 0 0 1px rgba(255,211,77,.4), 0 8px 22px rgba(217,163,38,.35);
+}
+.card.fa.r-gold .fa-art img { filter: sepia(.4) contrast(1.05) saturate(.9); }
+
+/* Classeur : sections, cartes horizontales, pages de collection */
+.ap-sub {
+  grid-column: 1 / -1; margin: .6rem 0 0; padding-bottom: .3rem; border-bottom: 1px dashed rgba(92,19,11,.4);
+  font: 800 .8rem var(--font-body); letter-spacing: .14em; text-transform: uppercase; color: #5C130B;
+}
+.slot.land { aspect-ratio: 7 / 5; }
+.slot.land-2 { grid-column: span 2; }
+.slot.land-3 { grid-column: span 3; }
+.slot.land .slot-big { font-size: 2.4rem; }
+@media (max-width: 640px) { .slot.land-3 { grid-column: 1 / -1; } }
+
+.album-page.coll {
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,.12) 0 2px, transparent 2px 5px),
+    radial-gradient(ellipse at 20% 0%, color-mix(in srgb, var(--vc) 28%, #fff), #EAF4FB 72%);
+  border-left-color: color-mix(in srgb, var(--vc) 55%, #0B2A44);
+}
+.album-page.coll .ap-title { color: color-mix(in srgb, var(--vc) 45%, #0B2A44); }
+.album-page.coll .ap-no { background: color-mix(in srgb, var(--vc) 55%, #0B2A44); }
+.pg-tile.coll { border-color: color-mix(in srgb, var(--vc) 55%, transparent); }
+.pg-tile.coll h3 { color: var(--vc); }
+
+/* Ouverture de booster : cartes horizontales */
+.pk-deck .flip.land { inset: 24.5% 0; height: auto; }
