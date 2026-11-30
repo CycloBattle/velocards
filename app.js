@@ -17,10 +17,21 @@ const RARITY = {
   ultra:     { label: 'Ultra rare',        value: 200 },
   legendary: { label: 'Légendaire',        value: 600 },
   mythic:    { label: 'Mythique vintage',  value: 1500 },
+  gold:      { label: 'Gold',              value: 800 },
 };
-const RARITY_ORDER = ['common', 'rare', 'ultra', 'legendary', 'mythic'];
-const RARITY_COLOR = { common: '#9AA6B6', rare: '#5B9BFF', ultra: '#A56BFF', legendary: '#FFB020', mythic: '#E0A458', holographic: '#38E1FF' };
+const RARITY_ORDER = ['common', 'rare', 'ultra', 'legendary', 'mythic', 'gold'];
+const RARITY_COLOR = { common: '#9AA6B6', rare: '#5B9BFF', ultra: '#A56BFF', legendary: '#FFB020', mythic: '#E0A458', holographic: '#38E1FF', gold: '#FFD34D' };
 const RECYCLE_RATE = 0.12;
+/* Types de cartes : « land » = collée en horizontal dans le classeur, « span » = nombre de colonnes occupées */
+const CARD_KINDS = {
+  rider:      { label: 'Coureur',          icon: '🚴', land: false, span: 1 },
+  bike:       { label: 'Vélo',             icon: '🚲', land: true,  span: 2 },
+  bottle:     { label: 'Bidon',            icon: '🥤', land: false, span: 1 },
+  team_photo: { label: 'Photo d\'équipe',  icon: '👥', land: true,  span: 3 },
+};
+const kindOf = r => (r && CARD_KINDS[r.kind] ? r.kind : 'rider');
+/* Seuls les coureurs actifs (ni matériel, ni photo, ni Gold) s'alignent en course */
+const isPlayable = r => kindOf(r) === 'rider' && r?.rarity !== 'gold';
 
 /* Barème des courses d'un jour : points de base selon la place réelle (1er au 30e), 0 au-delà */
 const POSITION_POINTS = [
@@ -188,17 +199,23 @@ const slug = n => n.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase
 const IMG_EXTS = ['jpg', 'png', 'webp'];
 /* Photo d'un coureur : image_url si renseignée, sinon img/riders/<nom-du-coureur>.jpg (puis .png, puis .webp) */
 window.imgFallback = img => {
-  if (img.dataset.vfb) { img.src = img.dataset.vfb; delete img.dataset.vfb; return; }   // image de variante absente : photo normale
+  if (img.dataset.vfb) {                      // image de collection absente : photo normale + effet de secours
+    img.closest('.card')?.classList.add('v-fallback');
+    img.src = img.dataset.vfb;
+    delete img.dataset.vfb;
+    return;
+  }
   const i = +img.dataset.i + 1;
-  if (!img.dataset.url && i < IMG_EXTS.length) { img.dataset.i = i; img.src = `img/riders/${img.dataset.slug}.${IMG_EXTS[i]}`; }
+  if (!img.dataset.url && i < IMG_EXTS.length) { img.dataset.i = i; img.src = `img/${img.dataset.dir || 'riders'}/${img.dataset.slug}.${IMG_EXTS[i]}`; }
   else img.remove();
 };
 function riderImg(r, lazy = true) {
   const s = slug(r.name);
   const v = r.variant && r.variant !== 'standard' ? r.variant : '';
-  const base = r.image_url || `img/riders/${s}.${IMG_EXTS[0]}`;
+  const dir = kindOf(r) === 'rider' ? 'riders' : `cards/${kindOf(r)}`;
+  const base = r.image_url || `img/${dir}/${s}.${IMG_EXTS[0]}`;
   const src = v ? (state.variantImg.get(`${v}:${r.id}`) || `img/variants/${v}/${s}.jpg`) : base;
-  return `<img src="${esc(src)}" alt="" ${lazy ? 'loading="lazy"' : ''} data-slug="${s}" data-i="0" ${r.image_url ? 'data-url="1"' : ''} ${v ? `data-vfb="${esc(base)}"` : ''} onerror="imgFallback(this)">`;
+  return `<img src="${esc(src)}" alt="" ${lazy ? 'loading="lazy"' : ''} data-slug="${s}" data-dir="${dir}" data-i="0" ${r.image_url ? 'data-url="1"' : ''} ${v ? `data-vfb="${esc(base)}"` : ''} onerror="imgFallback(this)">`;
 }
 const initials = n => { const w = n.trim().split(/\s+/); return (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase(); };
 const rarityIdx = r => RARITY_ORDER.indexOf(r);
@@ -478,9 +495,11 @@ function RiderStatsBars(r, { compact = false } = {}) {
 const CARD_ART_ONLY = true;
 function cardHTML(r, o = {}) {
   if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
-  const v = variantOf(r);
-return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''}${v ? ' has-variant' : ''} r-${r.rarity} ${o.cls || ''}" ${v ? `data-variant="${esc(v.key)}" style="--vc:${esc(v.color)}"` : ''} title="${esc(r.name)}${v ? ' · ' + esc(v.label) : ''}" ${o.attrs || ''}>
-    <div class="fa-art"><span class="mono">${esc(initials(r.name))}</span>${riderImg(r)}</div>
+  const v = variantOf(r), k = kindOf(r), kd = CARD_KINDS[k];
+  const cls = ['card fa', CARD_ART_ONLY ? 'art-only' : '', v ? 'has-variant' : '',
+    k !== 'rider' ? 'is-material kind-' + k : '', kd.land ? 'land' : '', 'r-' + r.rarity, o.cls || ''].filter(Boolean).join(' ');
+  return `<div class="${cls}" ${v ? `data-variant="${esc(v.key)}" style="--vc:${esc(v.color)}"` : ''} title="${esc(r.name)}${v ? ' · ' + esc(v.label) : ''}" ${o.attrs || ''}>
+    <div class="fa-art"><span class="mono">${k === 'rider' ? esc(initials(r.name)) : kd.icon}</span>${riderImg(r)}</div>
     <span class="fa-foil" aria-hidden="true"></span>
     ${v ? `<span class="v-fx" aria-hidden="true"></span><span class="v-tag">${esc(v.icon)} ${esc(v.label)}</span>` : ''}
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
@@ -490,8 +509,8 @@ return `<div class="card fa${CARD_ART_ONLY ? ' art-only' : ''}${v ? ' has-varian
     <div class="fa-info">
       <span class="fa-rar">${RARITY[r.rarity].label}</span>
       <strong class="nm">${esc(r.name)}</strong>
-      <span class="sp">${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''}</span>
-      ${o.noStats ? '' : RiderStatsBars(r, { compact: true })}
+      <span class="sp">${k === 'rider' ? esc(r.specialty) : esc(kd.label)}${r.team ? ' · ' + esc(r.team) : ''}</span>
+      ${o.noStats || k !== 'rider' ? '' : RiderStatsBars(r, { compact: true })}
     </div>
   </div>`;
 }
@@ -516,12 +535,21 @@ document.addEventListener('pointerout', e => {
 /* Fenêtre de détail d'un coureur : carte + jauges complètes.
    count = nombre d'exemplaires possédés ; owned = false pour signaler une carte non possédée. */
 function showRiderDetail(r, count = 0, owned = null) {
+  const k = kindOf(r), kd = CARD_KINDS[k], v = variantOf(r);
+  const meta = k === 'rider'
+    ? `${flag(r.country)} ${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''} · ${RARITY[r.rarity].label}${v ? ' · ' + esc(v.icon + ' ' + v.label) : ''}`
+    : `${esc(kd.icon + ' ' + kd.label)}${r.team ? ' · ' + esc(r.team) : ''} · ${RARITY[r.rarity].label}`;
+  const body = k !== 'rider'
+    ? '<p class="muted">Carte de collection : elle se colle dans le classeur, sur la page de son équipe. Non jouable pour le moment.</p>'
+    : r.rarity === 'gold'
+      ? '<p class="muted">Légende du peloton : un ancien coureur, à coller dans la page des Légendes du classeur. Non jouable pour le moment.</p>'
+      : (RiderStatsBars(r) || '<p class="muted">Compétences non renseignées.</p>');
   const m = openModal(`<div class="detail">
-      <div class="detail-card">${cardHTML(r, { noStats: true })}</div>
+      <div class="detail-card" style="width:${kd.land ? 240 : 150}px">${cardHTML(r, { noStats: true })}</div>
       <div class="detail-info">
         <h2>${esc(r.name)}</h2>
-        <p class="muted">${flag(r.country)} ${esc(r.specialty)}${r.team ? ' · ' + esc(r.team) : ''} · ${RARITY[r.rarity].label}${variantOf(r) ? ' · ' + esc(variantOf(r).icon + ' ' + variantOf(r).label) : ''}</p>
-        ${RiderStatsBars(r) || '<p class="muted">Compétences non renseignées.</p>'}
+        <p class="muted">${meta}</p>
+        ${body}
         ${count ? `<p class="muted" style="margin-top:.8rem">Exemplaires : ${count}</p>`
           : owned === false ? '<p class="muted" style="margin-top:.8rem">Tu ne possèdes pas encore cette carte.</p>' : ''}
       </div>
@@ -785,20 +813,23 @@ async function usernames(ids) {
 function mountCollection(target, cards) {
   const groups = groupByCard(cards);
   const varKeys = [...new Set(groups.map(g => g.variant).filter(v => v !== 'standard'))];
+  const kinds = [...new Set(groups.map(g => kindOf(g.rider)))];
+  const rarityOf = g => (g.variant !== 'standard' ? g.variant : g.rider.rarity);
+  const rankOf = g => (g.variant !== 'standard' ? 100 : rarityIdx(g.rider.rarity));
   target.innerHTML = `
     <div class="filters">
-      <label>Rareté<select id="fr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}</select></label>
-      ${varKeys.length ? `<label>Variante<select id="fv"><option value="">Toutes</option><option value="standard">Standard</option>${varKeys.map(k => `<option value="${esc(k)}">${esc(variantOf({ variant: k }).icon + ' ' + variantOf({ variant: k }).label)}</option>`).join('')}</select></label>` : ''}
-      <label>Recherche<input id="fq" placeholder="Nom du coureur"></label>
+      <label>Rareté<select id="fr"><option value="">Toutes</option>${RARITY_ORDER.map(r => `<option value="${r}">${RARITY[r].label}</option>`).join('')}${varKeys.map(k => `<option value="${esc(k)}">${esc(variantOf({ variant: k }).icon + ' ' + variantOf({ variant: k }).label)}</option>`).join('')}</select></label>
+      ${kinds.length > 1 ? `<label>Type<select id="fk"><option value="">Tous</option>${kinds.map(k => `<option value="${k}">${esc(CARD_KINDS[k].label)}</option>`).join('')}</select></label>` : ''}
+      <label>Recherche<input id="fq" placeholder="Nom"></label>
       <label>Tri<select id="fs"><option value="rar">Rareté</option><option value="name">Nom</option><option value="recent">Plus récentes</option></select></label>
     </div>
     <div class="cards" id="grid"></div>`;
   const draw = () => {
-    const fr = $('#fr', target).value, fv = $('#fv', target)?.value || '', fq = $('#fq', target).value.toLowerCase(), fs = $('#fs', target).value;
-    const list = groups.filter(g => (!fr || g.rider.rarity === fr) && (!fv || g.variant === fv) && g.rider.name.toLowerCase().includes(fq));
+    const fr = $('#fr', target).value, fk = $('#fk', target)?.value || '', fq = $('#fq', target).value.toLowerCase(), fs = $('#fs', target).value;
+    const list = groups.filter(g => (!fr || rarityOf(g) === fr) && (!fk || kindOf(g.rider) === fk) && g.rider.name.toLowerCase().includes(fq));
     list.sort((a, b) => fs === 'name' ? a.rider.name.localeCompare(b.rider.name)
       : fs === 'recent' ? Math.max(...b.cards.map(c => +new Date(c.acquired_at))) - Math.max(...a.cards.map(c => +new Date(c.acquired_at)))
-      : rarityIdx(b.rider.rarity) - rarityIdx(a.rider.rarity) || (b.variant !== 'standard') - (a.variant !== 'standard') || a.rider.name.localeCompare(b.rider.name));
+      : rankOf(b) - rankOf(a) || a.rider.name.localeCompare(b.rider.name));
     $('#grid', target).innerHTML = list.length
       ? list.map(g => `<div class="card-wrap">${cardHTML(g.rider, { count: g.cards.length, cls: 'pick', attrs: `data-gk="${esc(g.key)}" tabindex="0"` })}</div>`).join('')
       : `<p class="muted">Aucune carte ne correspond.</p>`;
@@ -859,7 +890,7 @@ function renderAuth(mode = 'login') {
    COQUE + ROUTEUR
    ===================================================================== */
 const NAV = [
-  ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['variantes', 'Variantes'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
+  ['boutique', 'Boutique'], ['recompenses', 'Récompenses'], ['collection', 'Collection'], ['classeur', 'Classeur'], ['vitrine', 'Vitrine'], ['equipe', 'Équipe'],
   ['transferts', 'Transferts'], ['messages', 'Messagerie'],
   ['classement', 'Classement UCI'],
 ];
@@ -902,8 +933,10 @@ async function refreshProfile() {
 async function pageWalletRedirect() {
   location.replace('#/profil/' + encodeURIComponent(state.profile.username));
 }
+/* Les collections sont maintenant dans le Classeur */
+async function pageVariantsRedirect() { location.replace('#/classeur'); }
 const ROUTES = {
-  boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, variantes: pageVariants, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
+  boutique: pageShop, recompenses: pageRewards, collection: pageCollection, classeur: pageAlbum, variantes: pageVariantsRedirect, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
   messages: pageMessages, portefeuille: pageWalletRedirect, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
 };
 
@@ -1346,6 +1379,7 @@ function showReveal(type, cards, title) {
     const c = cards[i];
     const el = document.createElement('div');
     el.className = 'flip pk-card';
+    if (CARD_KINDS[kindOf(c)].land) el.classList.add('land');
     el.dataset.rar = c.rarity;
     el.setAttribute('role', 'button');
     el.tabIndex = 0;
@@ -1665,57 +1699,86 @@ function albumCelebrate(host) {
 
 async function pageAlbum(teamKey) {
   const enc = encodeURIComponent;
+  const pad3 = n => String(n).padStart(3, '0'), pad2 = n => String(n).padStart(2, '0');
+  await loadVariants();
   let riders, ownedRows, stuckRows;
   try {
     [riders, ownedRows, stuckRows] = await Promise.all([
       fetchAll(() => sb.from('riders').select('*').order('name').order('id')),
-      fetchAll(() => sb.from('user_cards').select('rider_id').eq('owner_id', state.uid).order('id')),
-      fetchAll(() => sb.from('album_stickers').select('rider_id').eq('user_id', state.uid).order('rider_id')),
+      fetchAll(() => sb.from('user_cards').select('rider_id,variant').eq('owner_id', state.uid).order('id')),
+      fetchAll(() => sb.from('album_stickers').select('rider_id,variant').eq('user_id', state.uid).order('rider_id')),
     ]);
   } catch (e) {
-    app.innerHTML = `<h1>Classeur</h1><div class="panel"><b class="error">Le classeur n'est pas encore installé.</b>
-      <p class="muted" style="margin:.4rem 0 0">Exécute migration_profil_album.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
+    app.innerHTML = `<h1>Classeur</h1><div class="panel"><b class="error">Le classeur n'est pas à jour.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_collections.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
     return;
   }
-  const owned = new Map();                                   // rider_id -> exemplaires possédés
-  ownedRows.forEach(c => owned.set(c.rider_id, (owned.get(c.rider_id) || 0) + 1));
-  const stuck = new Set(stuckRows.map(s => s.rider_id));     // cartes déjà collées
+  const vk = (id, v) => `${id}:${v || 'standard'}`;
+  const owned = new Map();                                    // "id:variante" -> exemplaires possédés
+  ownedRows.forEach(c => { const k = vk(c.rider_id, c.variant); owned.set(k, (owned.get(k) || 0) + 1); });
+  const stuck = new Set(stuckRows.map(s => vk(s.rider_id, s.variant)));   // cartes déjà collées
+  const byId = new Map(riders.map(r => [r.id, r]));
+  const mkEntry = (r, variant, num) => ({ r: variant === 'standard' ? r : { ...r, variant }, variant, key: vk(r.id, variant), num });
+  const GEAR_ORDER = ['team_photo', 'bike', 'bottle'];
 
-  /* Une page par équipe, dans l'ordre alphabétique (« sans équipe » à la fin) */
-  const map = new Map();
-  riders.forEach(r => {
+  /* ----- Les pages : équipes, puis Légendes (Gold), puis collections (Winter...) ----- */
+  const pages = [];
+  const tmap = new Map();
+  riders.filter(r => r.rarity !== 'gold').forEach(r => {
     const key = r.team || NO_TEAM;
-    if (!map.has(key)) map.set(key, { key, name: r.team || NO_TEAM_LABEL, riders: [] });
-    map.get(key).riders.push(r);
+    if (!tmap.has(key)) tmap.set(key, { key, name: r.team || NO_TEAM_LABEL, type: 'team', riders: [], gear: [] });
+    const t0 = tmap.get(key);
+    (kindOf(r) === 'rider' ? t0.riders : t0.gear).push(r);
   });
-  const teams = [...map.values()].sort((a, b) =>
-    (a.key === NO_TEAM ? 1 : 0) - (b.key === NO_TEAM ? 1 : 0) || a.name.localeCompare(b.name));
-  const calc = t => {
-    t.total = t.riders.length;
-    t.stuck = t.riders.filter(r => stuck.has(r.id)).length;
-    t.ready = t.riders.filter(r => owned.has(r.id) && !stuck.has(r.id)).length;
-    t.pct = t.total ? Math.round((t.stuck / t.total) * 100) : 0;
-    t.complete = t.total > 0 && t.stuck === t.total;
+  [...tmap.values()]
+    .sort((a, b) => (a.key === NO_TEAM ? 1 : 0) - (b.key === NO_TEAM ? 1 : 0) || a.name.localeCompare(b.name))
+    .forEach(t0 => {
+      t0.riders.sort((a, b) => a.id - b.id);
+      t0.gear.sort((a, b) => GEAR_ORDER.indexOf(kindOf(a)) - GEAR_ORDER.indexOf(kindOf(b)) || a.id - b.id);
+      t0.entries = [...t0.riders, ...t0.gear].map(r => mkEntry(r, 'standard', 'N° ' + pad3(r.id)));
+      t0.split = t0.riders.length;                            // les cartes du matériel commencent à cet index
+      pages.push(t0);
+    });
+  const gold = riders.filter(r => r.rarity === 'gold').sort((a, b) => a.id - b.id);
+  if (gold.length) {
+    pages.push({ key: '_gold', name: 'Légendes du peloton', icon: '🏆', type: 'legend', split: gold.length,
+      entries: gold.map((r, i) => mkEntry(r, 'standard', 'L' + pad2(i + 1))) });
+  }
+  state.variants.forEach(v => {
+    const list = [...state.variantImg.keys()].filter(k => k.startsWith(v.key + ':'))
+      .map(k => byId.get(+k.split(':')[1])).filter(Boolean).sort((a, b) => a.id - b.id);
+    const hasCards = [...owned.keys()].some(k => k.endsWith(':' + v.key));
+    if (!list.length || !(v.is_active || hasCards)) return;
+    const pre = v.key.charAt(0).toUpperCase();
+    pages.push({ key: '_v_' + v.key, name: `Collection ${v.label}`, icon: v.icon, color: v.color, type: 'variant', split: list.length,
+      entries: list.map((r, i) => mkEntry(r, v.key, pre + pad2(i + 1))) });
+  });
+  const calc = p => {
+    p.total = p.entries.length;
+    p.stuck = p.entries.filter(e => stuck.has(e.key)).length;
+    p.ready = p.entries.filter(e => owned.has(e.key) && !stuck.has(e.key)).length;
+    p.pct = p.total ? Math.round((p.stuck / p.total) * 100) : 0;
+    p.complete = p.total > 0 && p.stuck === p.total;
   };
-  teams.forEach((t, i) => { t.page = i + 1; t.riders.sort((a, b) => a.id - b.id); calc(t); });
+  pages.forEach((p, i) => { p.page = i + 1; calc(p); });
 
   /* ----- Sommaire ----- */
   if (!teamKey) {
-    const total = riders.length;
-    const stuckN = teams.reduce((s, t) => s + t.stuck, 0);
-    const readyN = teams.reduce((s, t) => s + t.ready, 0);
-    const realTeams = teams.filter(t => t.key !== NO_TEAM);
-    const done = realTeams.filter(t => t.complete).length;
+    const total = pages.reduce((s, p) => s + p.total, 0);
+    const stuckN = pages.reduce((s, p) => s + p.stuck, 0);
+    const readyN = pages.reduce((s, p) => s + p.ready, 0);
+    const real = pages.filter(p => p.key !== NO_TEAM);
+    const done = real.filter(p => p.complete).length;
     const gpct = total ? Math.round((stuckN / total) * 100) : 0;
-    const firstReady = teams.find(t => t.ready > 0);
+    const firstReady = pages.find(p => p.ready > 0);
     app.innerHTML = `<h1>Classeur</h1>
       <section class="album-cover">
         <div class="ac-emblem"><small>VÉLOCARDS</small><b>ALBUM</b><small>${new Date().getFullYear()}</small></div>
         <div class="ac-body">
-          <p class="lead" style="margin:0 0 .8rem">Une page par équipe. Chaque case porte le numéro d'un coureur : obtiens sa carte, puis colle-la toi-même dans l'album.</p>
+          <p class="lead" style="margin:0 0 .8rem">Une page par équipe, une page de Légendes et des pages de collections limitées. Obtiens les cartes, puis colle-les toi-même dans l'album.</p>
           <div class="stat-row">
             <div class="stat"><b>${stuckN}/${total}</b><span>cartes collées</span></div>
-            <div class="stat"><b>${done}/${realTeams.length}</b><span>pages complètes</span></div>
+            <div class="stat"><b>${done}/${real.length}</b><span>pages complètes</span></div>
             <div class="stat"><b>${readyN}</b><span>à coller</span></div>
           </div>
           <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${gpct}"><span style="width:${gpct}%"></span></div>
@@ -1723,23 +1786,23 @@ async function pageAlbum(teamKey) {
         </div>
       </section>
       <div class="filters">
-        <label>Rechercher une équipe<input id="aq" placeholder="Ex. UAE ou Visma"></label>
+        <label>Rechercher une page<input id="aq" placeholder="Ex. UAE, Winter, Légendes"></label>
         <label>Tri<select id="as"><option value="name">Ordre de l'album</option><option value="ready">Cartes à coller</option><option value="pct">Complétion</option></select></label>
       </div>
       <div class="album-tiles" id="tiles"></div>`;
     const drawTiles = () => {
       const fq = nameKey($('#aq').value), fs = $('#as').value;
-      const list = teams.filter(t => !fq || nameKey(t.name).includes(fq)).sort((a, b) =>
+      const list = pages.filter(p => !fq || nameKey(p.name).includes(fq)).sort((a, b) =>
         fs === 'ready' ? b.ready - a.ready || a.page - b.page
         : fs === 'pct' ? b.pct - a.pct || a.page - b.page
         : a.page - b.page);
-      $('#tiles').innerHTML = list.length ? list.map(t => `<a class="pg-tile ${t.complete ? 'complete' : ''}" href="#/classeur/${enc(t.key)}">
-          <span class="pg-no">PAGE ${t.page}</span>
-          ${t.ready ? `<span class="pg-ready">${t.ready} à coller</span>` : ''}
-          <h3>${esc(t.name)}${t.complete ? ' ✓' : ''}</h3>
-          <span class="muted">${t.stuck}/${t.total} collées · ${t.pct} %</span>
-          <div class="prog"><span style="width:${t.pct}%"></span></div>
-          <div class="dots">${t.riders.slice(0, 40).map(r => `<i class="${stuck.has(r.id) ? 'on' : owned.has(r.id) ? 'rdy' : ''}" style="--rc:${RARITY_COLOR[r.rarity]}"></i>`).join('')}</div>
+      $('#tiles').innerHTML = list.length ? list.map(p => `<a class="pg-tile ${p.type === 'variant' ? 'coll' : ''} ${p.complete ? 'complete' : ''}" ${p.color ? `style="--vc:${esc(p.color)}"` : ''} href="#/classeur/${enc(p.key)}">
+          <span class="pg-no">PAGE ${p.page}</span>
+          ${p.ready ? `<span class="pg-ready">${p.ready} à coller</span>` : ''}
+          <h3>${p.icon ? esc(p.icon) + ' ' : ''}${esc(p.name)}${p.complete ? ' ✓' : ''}</h3>
+          <span class="muted">${p.stuck}/${p.total} collées · ${p.pct} %</span>
+          <div class="prog"><span style="width:${p.pct}%"></span></div>
+          <div class="dots">${p.entries.slice(0, 40).map(e => `<i class="${stuck.has(e.key) ? 'on' : owned.has(e.key) ? 'rdy' : ''}" style="--rc:${RARITY_COLOR[e.r.rarity] || '#999'}"></i>`).join('')}</div>
         </a>`).join('') : '<p class="muted">Aucune page ne correspond.</p>';
     };
     $('#aq').oninput = drawTiles;
@@ -1749,12 +1812,12 @@ async function pageAlbum(teamKey) {
   }
 
   /* ----- Une page de l'album ----- */
-  const t = teams.find(x => x.key === teamKey);
+  const t = pages.find(x => x.key === teamKey);
   if (!t) {
     app.innerHTML = `<p><a href="#/classeur">← Sommaire</a></p><p class="error">Page introuvable dans le classeur.</p>`;
     return;
   }
-  const pos = teams.indexOf(t), prev = teams[pos - 1], next = teams[pos + 1];
+  const pos = pages.indexOf(t), prev = pages[pos - 1], next = pages[pos + 1];
   const dir = window._albumDir || '';
   window._albumDir = '';
 
@@ -1762,13 +1825,13 @@ async function pageAlbum(teamKey) {
     <div class="album-book ${dir ? 'dir-' + dir : ''}">
       <nav class="album-nav">
         ${prev ? `<a class="pg-arrow" data-dir="prev" href="#/classeur/${enc(prev.key)}">‹ <span>${esc(prev.name)}</span></a>` : '<span></span>'}
-        <span class="muted">Page ${t.page} / ${teams.length}</span>
+        <span class="muted">Page ${t.page} / ${pages.length}</span>
         ${next ? `<a class="pg-arrow" data-dir="next" href="#/classeur/${enc(next.key)}"><span>${esc(next.name)}</span> ›</a>` : '<span></span>'}
       </nav>
-      <article class="album-page" id="apage">
+      <article class="album-page ${t.type === 'variant' ? 'coll' : ''}" id="apage" ${t.color ? `style="--vc:${esc(t.color)}"` : ''}>
         <header class="ap-head">
           <span class="ap-no">PAGE ${t.page}</span>
-          <h2 class="ap-title">${esc(t.name)}</h2>
+          <h2 class="ap-title">${t.icon ? esc(t.icon) + ' ' : ''}${esc(t.name)}</h2>
           <div class="ap-prog"><b id="apCount"></b><div class="prog"><span id="apBar"></span></div></div>
         </header>
         <div class="ap-stamp">PAGE COMPLÈTE !</div>
@@ -1780,34 +1843,44 @@ async function pageAlbum(teamKey) {
       </article>
     </div>`;
 
-  let fresh = new Map();      // coureur -> rang dans l'animation (cartes qu'on vient de coller)
+  let fresh = new Map();      // clé de carte -> rang dans l'animation (cartes qu'on vient de coller)
   let busy = false;
+  const entryOf = key => t.entries.find(e => e.key === key);
 
-  const slotHTML = r => {
-    const n = String(r.id).padStart(3, '0');
-    if (stuck.has(r.id)) {
-      const i = fresh.get(r.id);
+  const slotHTML = e => {
+    const r = e.r, k = kindOf(r), kd = CARD_KINDS[k];
+    const land = kd.land ? ` land land-${kd.span}` : '';
+    if (stuck.has(e.key)) {
+      const i = fresh.get(e.key);
       const rot = (((r.id * 37) % 7) - 3) * 0.5;
-      return `<div class="slot stuck ${i !== undefined ? 'fresh' : ''}" style="--rot:${rot}deg;--i:${Math.min(i || 0, 12)}">
-        <span class="slot-no">N° ${n}</span>
-        <div class="stk">${cardHTML(r, { cls: 'pick', attrs: `data-rid="${r.id}" tabindex="0"` })}</div></div>`;
+      return `<div class="slot stuck${land}${i !== undefined ? ' fresh' : ''}" style="--rot:${rot}deg;--i:${Math.min(i || 0, 12)}">
+        <span class="slot-no">${esc(e.num)}</span>
+        <div class="stk">${cardHTML(r, { cls: 'pick', attrs: `data-ek="${esc(e.key)}" tabindex="0"` })}</div></div>`;
     }
-    if (owned.has(r.id)) {
-      return `<button class="slot ready" type="button" data-stick="${r.id}" aria-label="Coller ${esc(r.name)}, numéro ${n}">
-        <span class="slot-no">N° ${n}</span>
+    if (owned.has(e.key)) {
+      return `<button class="slot ready${land}" type="button" data-stick="${esc(e.key)}" aria-label="Coller ${esc(r.name)}, ${esc(e.num)}">
+        <span class="slot-no">${esc(e.num)}</span>
         <div class="ghost">${cardHTML(r)}</div>
         <span class="slot-cta">COLLER</span></button>`;
     }
-    return `<div class="slot empty" data-rid="${r.id}" tabindex="0" role="button" aria-label="Carte manquante ${esc(r.name)}, numéro ${n}">
-      <span class="slot-no">N° ${n}</span>
-      <span class="slot-big">${n}</span>
+    const big = k !== 'rider' ? kd.icon : (t.type === 'team' ? pad3(r.id) : esc(e.num));
+    const v = variantOf(r);
+    return `<div class="slot empty${land}" data-ek="${esc(e.key)}" tabindex="0" role="button" aria-label="Carte manquante ${esc(r.name)}, ${esc(e.num)}">
+      <span class="slot-no">${esc(e.num)}</span>
+      <span class="slot-big">${big}</span>
       <span class="slot-name">${esc(r.name)}</span>
-      <span class="slot-sub">${flag(r.country)} ${esc(RARITY[r.rarity].label)}</span></div>`;
+      <span class="slot-sub">${k === 'rider' ? flag(r.country) + ' ' : ''}${esc(v ? v.label : RARITY[r.rarity].label)}</span></div>`;
+  };
+  const heading = i => {
+    if (t.type !== 'team' || t.split >= t.entries.length) return '';
+    if (i === 0 && t.split > 0) return '<h3 class="ap-sub">Coureurs</h3>';
+    if (i === t.split) return '<h3 class="ap-sub">Matériel et photo d\'équipe</h3>';
+    return '';
   };
 
   const drawPage = () => {
     calc(t);
-    $('#apGrid').innerHTML = t.riders.map(slotHTML).join('');
+    $('#apGrid').innerHTML = t.entries.map((e, i) => heading(i) + slotHTML(e)).join('');
     $('#apCount').textContent = `${t.stuck} / ${t.total} collées`;
     $('#apBar').style.width = t.pct + '%';
     $('#apage').classList.toggle('is-complete', t.complete);
@@ -1819,34 +1892,35 @@ async function pageAlbum(teamKey) {
       : t.complete ? 'Page complète, bravo !' : 'Obtiens les cartes manquantes (boosters, marché) pour les coller ici.';
   };
 
-  const stick = async ids => {
-    if (busy || !ids.length) return;
+  const stick = async keys => {
+    if (busy || !keys.length) return;
     busy = true;
-    const res = await rpc('stick_cards', { p_rider_ids: ids.slice(0, 200) });
+    const items = keys.map(k => entryOf(k)).filter(Boolean).map(e => ({ rider_id: e.r.id, variant: e.variant }));
+    const res = await rpc('stick_cards_v', { p_items: items.slice(0, 200) });
     if (!res.ok) { busy = false; return; }
     const wasComplete = t.complete;
-    ids.forEach(id => stuck.add(id));
-    fresh = new Map(ids.map((id, k) => [id, k]));
+    keys.forEach(k => stuck.add(k));
+    fresh = new Map(keys.map((k, i) => [k, i]));
     drawPage();
-    if (navigator.vibrate) navigator.vibrate(ids.length > 1 ? [20, 30, 20] : 18);
-    if (!wasComplete && t.complete) setTimeout(() => albumCelebrate($('#apage')), 500 + Math.min(ids.length, 12) * 130);
-    setTimeout(() => { fresh = new Map(); busy = false; }, 900 + Math.min(ids.length, 12) * 130);
+    if (navigator.vibrate) navigator.vibrate(keys.length > 1 ? [20, 30, 20] : 18);
+    if (!wasComplete && t.complete) setTimeout(() => albumCelebrate($('#apage')), 500 + Math.min(keys.length, 12) * 130);
+    setTimeout(() => { fresh = new Map(); busy = false; }, 900 + Math.min(keys.length, 12) * 130);
   };
 
   $('#apGrid').onclick = e => {
     const s = e.target.closest('[data-stick]');
-    if (s) return stick([+s.dataset.stick]);
-    const c = e.target.closest('[data-rid]');
+    if (s) return stick([s.dataset.stick]);
+    const c = e.target.closest('[data-ek]');
     if (!c) return;
-    const r = t.riders.find(x => x.id === +c.dataset.rid);
-    if (r) showRiderDetail(r, owned.get(r.id) || 0, owned.has(r.id));
+    const en = entryOf(c.dataset.ek);
+    if (en) showRiderDetail(en.r, owned.get(en.key) || 0, owned.has(en.key));
   };
   $('#apGrid').onkeydown = e => {
     if (e.key !== 'Enter') return;
-    const c = e.target.closest('[data-rid]');
+    const c = e.target.closest('[data-ek]');
     if (c) c.click();
   };
-  $('#stickAll').onclick = () => stick(t.riders.filter(r => owned.has(r.id) && !stuck.has(r.id)).map(r => r.id));
+  $('#stickAll').onclick = () => stick(t.entries.filter(e => owned.has(e.key) && !stuck.has(e.key)).map(e => e.key));
   drawPage();
 
   /* Tourner les pages : flèches du clavier, boutons ou balayage sur mobile */
@@ -2199,7 +2273,7 @@ async function composer(raceId) {
 
   const groups = groupByRider(cards)
     .map(g => ({ ...g, free: g.cards.filter(c => !lk.listed.has(c.id)) }))
-    .filter(g => g.free.length);
+    .filter(g => g.free.length && isPlayable(g.rider));
   const byRider = new Map(groups.map(g => [g.rider.id, g]));
   const lineupRiders = new Map((lineup?.lineup_cards || []).map(lc => [lc.rider_id, lc.riders]));
   const riderOf = rid => byRider.get(rid)?.rider || lineupRiders.get(rid);
@@ -2960,7 +3034,8 @@ function parsePastedResults(text) {
 const adminTabs = tab => `<div class="tabs">
   <a href="#/admin/general" class="${tab === 'general' ? 'on' : ''}">Général</a>
   <a href="#/admin/boutique" class="${tab === 'boutique' ? 'on' : ''}">Boutique</a>
-  <a href="#/admin/variantes" class="${tab === 'variantes' ? 'on' : ''}">Variantes</a>
+  <a href="#/admin/cartes" class="${tab === 'cartes' ? 'on' : ''}">Cartes spéciales</a>
+  <a href="#/admin/variantes" class="${tab === 'variantes' ? 'on' : ''}">Collections</a>
   <a href="#/admin/badges" class="${tab === 'badges' ? 'on' : ''}">Badges</a></div>`;
 
 /* =====================================================================
@@ -3552,6 +3627,7 @@ async function pageAdmin(tab = 'general') {
   if (tab === 'boutique') return adminShop();
   if (tab === 'badges') return adminBadges();
   if (tab === 'variantes') return adminVariants();
+  if (tab === 'cartes') return adminSpecialCards();
 
   const [races, ridersInit, playersInit] = await Promise.all([
     q(sb.from('races').select('*').eq('status', 'upcoming').order('start_at')),
@@ -4025,79 +4101,6 @@ async function pageAdmin(tab = 'general') {
 }
 
 /* =====================================================================
-   PAGE : VARIANTES (collections spéciales : Givré, ...)
-   Route : #/variantes (liste) ou #/variantes/<clé> (collection d'une variante)
-   ===================================================================== */
-async function pageVariants(key) {
-  await loadVariants();
-  const mine = await fetchAll(() => sb.from('user_cards').select('id,rider_id,variant').eq('owner_id', state.uid).neq('variant', 'standard').order('id'));
-  const owned = new Map();                                  // "variante:id coureur" -> exemplaires
-  mine.forEach(c => { const k = `${c.variant}:${c.rider_id}`; owned.set(k, (owned.get(k) || 0) + 1); });
-  const sets = new Map();                                   // variante -> [id coureurs]
-  state.variantImg.forEach((_, k) => { const [v, id] = k.split(':'); if (!sets.has(v)) sets.set(v, []); sets.get(v).push(+id); });
-  const hasOwned = k => [...owned.keys()].some(x => x.startsWith(k + ':'));
-
-  if (!key) {
-    const list = [...state.variants.values()].filter(v => v.is_active || hasOwned(v.key));
-    app.innerHTML = `<h1>Variantes</h1>
-      <p class="lead">Des versions spéciales de tes coureurs, disponibles uniquement dans des boosters à durée limitée. Chaque variante a sa propre collection.</p>
-      ${list.length ? `<div class="album-tiles">${list.map(v => {
-        const ids = sets.get(v.key) || [];
-        const got = ids.filter(id => owned.has(`${v.key}:${id}`)).length;
-        const pct = ids.length ? Math.round((got / ids.length) * 100) : 0;
-        return `<a class="team-tile var-tile ${ids.length && got === ids.length ? 'complete' : ''}" style="--vc:${esc(v.color)}" href="#/variantes/${encodeURIComponent(v.key)}">
-          <h3>${esc(v.icon)} ${esc(v.label)}${ids.length && got === ids.length ? ' ✓' : ''}</h3>
-          <span class="muted">${got}/${ids.length} cartes - ${pct} %</span>
-          <div class="prog"><span style="width:${pct}%"></span></div>
-          ${v.description ? `<span class="muted">${esc(v.description)}</span>` : ''}
-        </a>`;
-      }).join('')}</div>` : '<div class="panel"><p>Aucune variante pour le moment. Elles arrivent avec les boosters à durée limitée : surveille la Boutique !</p></div>'}`;
-    return;
-  }
-
-  const v = state.variants.get(key);
-  if (!v) { app.innerHTML = '<p><a href="#/variantes">← Toutes les variantes</a></p><p class="error">Variante introuvable.</p>'; return; }
-  const ids = new Set(sets.get(key) || []);
-  const riders = (await fetchAll(() => sb.from('riders').select('*').order('name').order('id'))).filter(r => ids.has(r.id));
-  riders.sort((a, b) => rarityIdx(b.rarity) - rarityIdx(a.rarity) || a.name.localeCompare(b.name));
-  const got = riders.filter(r => owned.has(`${key}:${r.id}`)).length;
-  const pct = riders.length ? Math.round((got / riders.length) * 100) : 0;
-  app.innerHTML = `<p><a href="#/variantes">← Toutes les variantes</a></p>
-    <h1><span style="color:${esc(v.color)}">${esc(v.icon)} ${esc(v.label)}</span></h1>
-    ${v.description ? `<p class="lead">${esc(v.description)}</p>` : ''}
-    <div class="panel showcase-head">
-      <div class="stat"><b>${got}/${riders.length}</b><span>cartes ${esc(v.label.toLowerCase())} - ${pct} %</span></div>
-      <div class="grow"><div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div></div>
-    </div>
-    <div class="filters">
-      <label>Recherche<input id="vq" placeholder="Nom du coureur"></label>
-      <label>Afficher<select id="vf"><option value="">Toutes</option><option value="got">Possédées</option><option value="miss">Manquantes</option></select></label>
-    </div>
-    <div class="cards" id="vgrid"></div>`;
-  const draw = () => {
-    const fq = nameKey($('#vq').value), ff = $('#vf').value;
-    const list = riders.filter(r => (!fq || nameKey(r.name).includes(fq))
-      && (ff === 'got' ? owned.has(`${key}:${r.id}`) : ff === 'miss' ? !owned.has(`${key}:${r.id}`) : true));
-    $('#vgrid').innerHTML = list.length ? list.map(r => {
-      const n = owned.get(`${key}:${r.id}`) || 0;
-      return `<div class="card-wrap">${cardHTML({ ...r, variant: key }, { cls: 'pick ' + (n ? '' : 'unowned'), attrs: `data-rid="${r.id}" tabindex="0"`, count: n, badge: n ? '✓ Possédée' : '' })}</div>`;
-    }).join('') : '<p class="muted">Aucune carte ne correspond.</p>';
-  };
-  const open = el => {
-    const c = el.closest('[data-rid]');
-    if (!c) return;
-    const r = riders.find(x => x.id === +c.dataset.rid);
-    if (!r) return;
-    const n = owned.get(`${key}:${r.id}`) || 0;
-    showRiderDetail({ ...r, variant: key }, n, n > 0);
-  };
-  $('#vq').oninput = draw; $('#vf').oninput = draw;
-  $('#vgrid').onclick = e => open(e.target);
-  $('#vgrid').onkeydown = e => { if (e.key === 'Enter') open(e.target); };
-  draw();
-}
-
-/* =====================================================================
    ADMIN > VARIANTES : créer une variante et choisir les coureurs qui en font partie
    ===================================================================== */
 async function adminVariants() {
@@ -4289,6 +4292,116 @@ async function adminVariants() {
       toast('Variante supprimée.', 'ok');
       reload();
     }
+  };
+  draw();
+}
+
+/* =====================================================================
+   ADMIN > CARTES SPÉCIALES : vélos, bidons, photos d'équipe, légendes Gold
+   Non jouables. Elles se collent dans le classeur, sur la page de leur équipe
+   (ou sur la page des Légendes pour les Gold).
+   ===================================================================== */
+async function adminSpecialCards() {
+  const SPECIAL_FILTER = 'kind.neq.rider,rarity.eq.gold';
+  let list, allTeams;
+  const loadList = () => fetchAll(() => sb.from('riders').select('*').or(SPECIAL_FILTER).order('name').order('id'));
+  try {
+    [list, allTeams] = await Promise.all([loadList(), fetchAll(() => sb.from('riders').select('id,team').order('id'))]);
+  } catch (e) {
+    app.innerHTML = `<h1>Administration</h1>${adminTabs('cartes')}
+      <div class="panel"><b class="error">Cartes spéciales indisponibles.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_collections.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
+    return;
+  }
+  const teamNames = [...new Set(allTeams.map(r => r.team).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const typeOf = r => (r.rarity === 'gold' ? 'gold' : kindOf(r));
+  const TYPE_LABEL = { bike: '🚲 Vélo', bottle: '🥤 Bidon', team_photo: '👥 Photo d\'équipe', gold: '🏆 Légende Gold' };
+  const ZERO = { oneday: 0, gc: 0, tt: 0, sprint: 0, climber: 0, hills: 0 };
+
+  app.innerHTML = `<h1>Administration</h1>${adminTabs('cartes')}
+    <div class="panel"><h2>Cartes spéciales</h2>
+      <p class="muted">Cartes de collection non jouables pour le moment : vélos, bidons, photos d'équipe (collés sur la page de leur équipe dans le classeur) et Légendes Gold (anciens coureurs). Pour les distribuer, crée un booster éphémère dont le pool contient ces cartes (onglet Boutique).</p>
+      <p><button class="btn primary" id="cNew">Créer une carte</button></p>
+      <div class="table-wrap"><table><thead><tr><th>Carte</th><th>Type</th><th>Équipe</th><th>Rareté</th><th></th></tr></thead>
+        <tbody id="cbody"></tbody></table></div></div>`;
+
+  const draw = () => {
+    $('#cbody').innerHTML = list.length ? list.map(r => `<tr>
+        <td><div class="row" style="flex-wrap:nowrap"><span class="mini" style="width:${CARD_KINDS[kindOf(r)].land ? 84 : 54}px">${cardHTML(r)}</span><b>${esc(r.name)}</b></div></td>
+        <td>${esc(TYPE_LABEL[typeOf(r)] || typeOf(r))}</td>
+        <td>${esc(r.team || '–')}</td>
+        <td>${esc(RARITY[r.rarity]?.label || r.rarity)}</td>
+        <td class="act"><button class="btn small" data-cedit="${r.id}">Éditer</button> <button class="btn small danger" data-cdel="${r.id}">Supprimer</button></td></tr>`).join('')
+      : '<tr><td colspan="5" class="muted">Aucune carte spéciale pour le moment.</td></tr>';
+  };
+  const reload = async () => { list = await loadList(); draw(); };
+
+  const edit = r => {
+    const type0 = r ? typeOf(r) : 'bike';
+    const m = openModal(`<h3>${r ? 'Modifier' : 'Créer'} une carte spéciale</h3>
+      <form id="cf" class="rform">
+        <label>Type<select name="type">${Object.entries(TYPE_LABEL).map(([k, l]) => `<option value="${k}" ${k === type0 ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        <label>Nom de la carte (unique)<input name="name" required maxlength="80" value="${esc(r?.name || '')}" placeholder="Ex. Colnago V4Rs UAE Team Emirates"></label>
+        <label><span id="tlabel">Équipe</span><input name="team" list="tlist" maxlength="80" value="${esc(r?.team || '')}"><datalist id="tlist">${teamNames.map(t => `<option value="${esc(t)}"></option>`).join('')}</datalist></label>
+        <div id="goldF"><label>Pays (code à 2 ou 3 lettres)<input name="country" maxlength="3" value="${esc(r?.country || '')}"></label></div>
+        <div id="rarF"><label>Rareté (pour les boosters)<select name="rarity">${RARITY_ORDER.filter(k => k !== 'gold').map(k => `<option value="${k}" ${(r?.rarity || 'rare') === k ? 'selected' : ''}>${RARITY[k].label}</option>`).join('')}</select></label></div>
+        <label>Image (facultatif : https://… ou img/…)<input name="image" maxlength="500" value="${esc(r?.image_url || '')}" placeholder="vide = chemin automatique"></label>
+        <p class="muted" id="chint" style="margin:0"></p>
+        <p id="cerr" class="error" role="alert"></p>
+        <div class="row"><button type="button" class="btn" data-x>Annuler</button><button type="submit" class="btn primary">${r ? 'Enregistrer' : 'Créer la carte'}</button></div>
+      </form>`);
+    const f = $('#cf', m.box);
+    const sync = () => {
+      const t = f.elements['type'].value;
+      $('#goldF', m.box).hidden = t !== 'gold';
+      $('#rarF', m.box).hidden = t === 'gold';
+      $('#tlabel', m.box).textContent = t === 'gold' ? 'Dernière équipe (facultatif)' : 'Équipe (obligatoire : elle choisit la page du classeur)';
+      const sl = slug(f.elements['name'].value || 'nom-de-la-carte');
+      $('#chint', m.box).innerHTML = `Image par défaut : <code>${t === 'gold' ? `img/riders/${sl}.jpg` : `img/cards/${t}/${sl}.jpg`}</code> (même format 5:7 qu'une carte${t === 'gold' || t === 'bottle' ? '' : ', mais horizontal : 7:5'}).`;
+    };
+    f.elements['type'].onchange = sync;
+    f.elements['name'].oninput = sync;
+    sync();
+    $('[data-x]', m.box).onclick = m.close;
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const err = $('#cerr', m.box); err.textContent = '';
+      const type = f.elements['type'].value;
+      const name = f.elements['name'].value.trim().replace(/\s+/g, ' ');
+      const team = f.elements['team'].value.trim();
+      if (!name) { err.textContent = 'Le nom est obligatoire.'; return; }
+      if (type !== 'gold' && !team) { err.textContent = 'Choisis l\'équipe : elle détermine la page du classeur.'; return; }
+      const image = f.elements['image'].value.trim();
+      if (image && !/^(https:\/\/|img\/)/.test(image)) { err.textContent = 'L\'image doit commencer par https:// ou img/.'; return; }
+      let payload;
+      if (type === 'gold') {
+        const raw = f.elements['country'].value.trim();
+        const country = raw ? toIso2(raw) : '';
+        if (country === null) { err.textContent = 'Code pays inconnu (ex. FR ou FRA).'; return; }
+        payload = { name, kind: 'rider', team, country, specialty: 'vintage', rarity: 'gold', image_url: image || null, ...ZERO };
+      } else {
+        payload = { name, kind: type, team, country: '', specialty: 'complet', rarity: f.elements['rarity'].value, image_url: image || null, ...ZERO };
+      }
+      const btn = $('[type="submit"]', f); btn.disabled = true;
+      const { error } = r ? await sb.from('riders').update(payload).eq('id', r.id) : await sb.from('riders').insert(payload);
+      btn.disabled = false;
+      if (error) { err.textContent = /duplicate|unique/i.test(error.message) ? 'Une carte porte déjà ce nom.' : error.message; return; }
+      m.close();
+      toast(r ? 'Carte modifiée.' : 'Carte créée.', 'ok');
+      reload();
+    };
+  };
+
+  $('#cNew').onclick = () => edit(null);
+  $('#cbody').onclick = async e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const r = list.find(x => x.id === +(b.dataset.cedit || b.dataset.cdel));
+    if (!r) return;
+    if (b.dataset.cedit) return edit(r);
+    if (!await confirmBox(`Supprimer définitivement « ${r.name} » ? Elle disparaîtra aussi des collections des joueurs.`, 'Supprimer')) return;
+    const res = await rpc('admin_delete_rider', { p_id: r.id });
+    if (res.ok) { toast('Carte supprimée.', 'ok'); reload(); }
   };
   draw();
 }
