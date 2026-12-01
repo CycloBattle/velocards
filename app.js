@@ -16,7 +16,7 @@ const RARITY = {
   rare:      { label: 'Rare',              value: 60 },
   ultra:     { label: 'Ultra rare',        value: 200 },
   legendary: { label: 'Légendaire',        value: 600 },
-  mythic:    { label: 'Mythique vintage',  value: 1500 },
+  mythic:    { label: 'Mythique',          value: 1500 },
   gold:      { label: 'Gold',              value: 800 },
 };
 const RARITY_ORDER = ['common', 'rare', 'ultra', 'legendary', 'mythic', 'gold'];
@@ -127,7 +127,7 @@ const BOOSTER_CARDS = 8;
 const BOOSTER_PRICE = 800;
 const BOOSTER_NAME = 'Booster Vélocards';
 const BOOSTER_CFG = {
-  hit: { gold: 0.3, mythic: 1.2, legendary: 7 },   // % de chance PAR BOOSTER d'avoir une carte « éclat » de cette rareté
+  hit: { gold: 100 / 400, mythic: 100 / 150, legendary: 100 / 50 },   // 1 booster sur 400 / 150 / 50   // % de chance PAR BOOSTER d'avoir une carte « éclat » de cette rareté
   ultraNoHit: { 2: 72, 3: 28 },                    // sans éclat : % de boosters avec 2 ou 3 ultra rares
   ultraHit: { 1: 45, 2: 40, 3: 15 },               // avec un éclat : % de boosters avec 1, 2 ou 3 ultra rares
   commonShare: 70,                                 // % de communes dans le bloc commune / rare (le reste = rares)
@@ -2342,7 +2342,7 @@ async function composer(raceId) {
     ${compPanel}
     <details class="panel">
       <summary><b>Voir le barème complet (1er au ${MAX_POSITION}e)</b></summary>
-      <p class="muted" style="margin-top:.6rem">Points de base, avant les multiplicateurs. Coefficient de la course : ${Object.values(TIERS).map(t => `${t.label} (${t.long}) ${fmtMult(t.mult)}`).join(', ')}. Les cartes mythiques vintage rapportent un bonus fixe de ${MYTHIC_BONUS} points, multiplié par le coefficient de la course.</p>
+      <p class="muted" style="margin-top:.6rem">Points de base, avant les multiplicateurs. Coefficient de la course : ${Object.values(TIERS).map(t => `${t.label} (${t.long}) ${fmtMult(t.mult)}`).join(', ')}. Les cartes mythiques rapportent un bonus fixe de ${MYTHIC_BONUS} points, multiplié par le coefficient de la course.</p>
       ${baremeTable()}
     </details>
   ${editable ? `<h2>Ma collection</h2>
