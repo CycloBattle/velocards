@@ -942,7 +942,7 @@ async function pageVariantsRedirect() { location.replace('#/classeur'); }
 /* La page Récompenses n'existe plus : les boosters gratuits sont dans la Boutique */
 async function pageRewardsRedirect() { location.replace('#/boutique'); }
 const ROUTES = {
-  boutique: pageShop, recompenses: pageRewardsRedirect, collection: pageCollection, classeur: pageAlbum, variantes: pageVariantsRedirect, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
+  boutique: pageShop, recompenses: pageRewardsRedirect, calendrier: pageAdvent, collection: pageCollection, classeur: pageAlbum, variantes: pageVariantsRedirect, vitrine: pageShowcase, equipe: pageTeam, transferts: pageTransfers,
   messages: pageMessages, portefeuille: pageWalletRedirect, classement: pageRanking, profil: pageProfile, admin: pageAdmin,
 };
 
@@ -1121,6 +1121,7 @@ async function pageShop() {
   let stock = [];
   try { stock = await myBoosters(); } catch (e) { stock = []; }
   let free = await loadFreePacks();
+  const adv = await loadAdvent();
 
   let eph = [], offers = [], shopMissing = false;
   const owned = new Map();                     // rider_id -> nombre d'exemplaires possédés
@@ -1175,6 +1176,7 @@ async function pageShop() {
     <p class="lead">Boosters à durée limitée, boosters permanents et cartes à l'unité. Chaque booster contient des cartes de coureurs : aligne-les avant les courses pour gagner des pièces.</p>
     ${shopMissing && state.profile.is_admin ? `<div class="panel"><b class="error">Tables de la boutique introuvables.</b>
       <span class="muted"> Exécute migration_shop.sql dans Supabase pour activer les boosters éphémères et les offres spéciales.</span></div>` : ''}
+    ${adventBanner(adv)}
     ${stockHTML(stock)}
 
     ${eph.length ? `<section class="shop-sec">
@@ -3014,6 +3016,7 @@ const adminTabs = tab => `<div class="tabs">
   <a href="#/admin/boutique" class="${tab === 'boutique' ? 'on' : ''}">Boutique</a>
   <a href="#/admin/cartes" class="${tab === 'cartes' ? 'on' : ''}">Cartes spéciales</a>
   <a href="#/admin/variantes" class="${tab === 'variantes' ? 'on' : ''}">Collections</a>
+  <a href="#/admin/calendrier" class="${tab === 'calendrier' ? 'on' : ''}">Calendrier</a>
   <a href="#/admin/badges" class="${tab === 'badges' ? 'on' : ''}">Badges</a></div>`;
 
 /* =====================================================================
@@ -3606,6 +3609,7 @@ async function pageAdmin(tab = 'general') {
   if (tab === 'badges') return adminBadges();
   if (tab === 'variantes') return adminVariants();
   if (tab === 'cartes') return adminSpecialCards();
+  if (tab === 'calendrier') return adminAdvent();
 
   const [races, ridersInit, playersInit] = await Promise.all([
     q(sb.from('races').select('*').eq('status', 'upcoming').order('start_at')),
@@ -4389,4 +4393,283 @@ async function adminSpecialCards() {
     if (res.ok) { toast('Carte supprimée.', 'ok'); reload(); }
   };
   draw();
+}
+
+/* =====================================================================
+   CALENDRIER DE L'AVENT
+   ===================================================================== */
+const ADV_ICON = { coins: '💰', booster: '📦', ephemeral: '✨', card: '🃏' };
+
+async function loadAdvent() {
+  try {
+    const { data, error } = await sb.rpc('advent_status');
+    if (error) throw error;
+    return data;
+  } catch (e) { return null; }        // migration_calendrier.sql pas encore exécuté
+}
+
+/* Case ouvrable maintenant ? */
+const advCanOpen = (adv, d) => d.configured && d.unlocked && !d.claimed && (adv.catchup || d.day === adv.today_index);
+
+function adventBanner(adv) {
+  if (!adv || !adv.active) return '';
+  const n = adv.days.filter(d => advCanOpen(adv, d)).length;
+  return `<a class="panel advent-banner" href="#/calendrier">
+    <span style="font-size:1.6rem">🎄</span><b class="grow">${esc(adv.title)}</b>
+    ${n ? `<span class="pg-ready" style="position:static">${n} case${n > 1 ? 's' : ''} à ouvrir</span>` : '<span class="muted">Reviens demain !</span>'}</a>`;
+}
+
+async function pageAdvent() {
+  const adv = await loadAdvent();
+  if (!adv) {
+    app.innerHTML = `<h1>Calendrier</h1><div class="panel"><b class="error">Le calendrier n'est pas installé.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_calendrier.sql dans Supabase (SQL Editor), puis recharge cette page.</p></div>`;
+    return;
+  }
+  if (!adv.active) {
+    app.innerHTML = `<h1>${esc(adv.title)}</h1><div class="panel"><p>Le calendrier n'est pas encore ouvert. Reviens bientôt !</p></div>`;
+    return;
+  }
+  const dayDate = n => {
+    const dt = new Date(adv.start_date + 'T12:00:00');
+    dt.setDate(dt.getDate() + n - 1);
+    return dt.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  };
+  const doorHTML = d => {
+    const st = d.claimed ? 'open' : advCanOpen(adv, d) ? 'avail' : !d.configured ? 'empty' : !d.unlocked ? 'locked' : 'missed';
+    const sub = st === 'avail' ? 'À ouvrir !' : st === 'locked' ? `Le ${dayDate(d.day)}` : st === 'missed' ? 'Manquée' : st === 'empty' ? 'Bientôt' : '';
+    return `<button class="door ${st}" type="button" data-day="${d.day}" ${st === 'avail' ? '' : 'disabled'} aria-label="Case ${d.day}">
+      <span class="door-in">${d.claimed ? `<span class="door-ico">${ADV_ICON[d.type] || '🎁'}</span><span>${esc(d.label || '')}</span>` : ''}</span>
+      <span class="door-leaf"><b>${d.day}</b><small>${esc(sub)}</small></span></button>`;
+  };
+
+  app.innerHTML = `<h1>${esc(adv.title)}</h1>
+    <p class="lead" id="advLead"></p>
+    <div class="advent-wrap" id="advWrap"><div class="advent-grid" id="advGrid">${adv.days.map(doorHTML).join('')}</div></div>`;
+  const lead = () => {
+    const n = $$('.door.avail').length;
+    $('#advLead').textContent = `Une case s'ouvre chaque jour à minuit (heure de Paris), du ${dayDate(1)} au ${dayDate(24)}. `
+      + (n ? `${n} case${n > 1 ? 's' : ''} à ouvrir maintenant !` : 'Rien à ouvrir pour le moment : reviens demain.');
+  };
+  lead();
+
+  let busy = false;
+  $('#advGrid').onclick = async e => {
+    const b = e.target.closest('.door.avail');
+    if (!b || busy) return;
+    busy = true;
+    const r = await rpc('advent_claim', { p_day: +b.dataset.day });
+    if (!r.ok) { busy = false; return; }
+    const res = r.data;
+    b.querySelector('.door-in').innerHTML = `<span class="door-ico">${ADV_ICON[res.type] || '🎁'}</span><span>${esc(res.label)}</span>`;
+    b.classList.remove('avail');
+    b.classList.add('open');
+    b.disabled = true;
+    b.querySelector('.door-leaf small').textContent = '';
+    lead();
+    albumCelebrate($('#advWrap'));
+    await refreshProfile();
+    const cards = res.cards || [];
+    if (cards.length) {
+      setTimeout(() => showReveal(res.type === 'card' ? 'shop' : 'eph', cards, res.label), 1100);
+    } else if (res.type === 'booster') {
+      toast(`${res.label} ajouté${res.label.startsWith('1 ') ? '' : 's'} à ton stock : ouvre-les depuis la Boutique.`, 'ok');
+    } else {
+      toast(`+ ${res.label}`, 'ok');
+    }
+    busy = false;
+  };
+}
+
+/* ---------- Admin : réglages et contenu des 24 cases ---------- */
+async function adminAdvent() {
+  await loadVariants();
+  let st, days, claims, ephs, ridersAll;
+  try {
+    [st, days, claims, ephs, ridersAll] = await Promise.all([
+      q(sb.from('advent_settings').select('*').eq('id', 1).single()),
+      q(sb.from('advent_days').select('*').order('day')),
+      fetchAll(() => sb.from('advent_claims').select('day,user_id').order('day').order('user_id')),
+      q(sb.from('ephemeral_boosters').select('id,name').order('start_date', { ascending: false })),
+      fetchAll(() => sb.from('riders').select('id,name,rarity,team').order('name').order('id')),
+    ]);
+  } catch (e) {
+    app.innerHTML = `<h1>Administration</h1>${adminTabs('calendrier')}
+      <div class="panel"><b class="error">Calendrier introuvable.</b>
+      <p class="muted" style="margin:.4rem 0 0">Exécute migration_calendrier.sql dans Supabase (SQL Editor), puis recharge cette page. Détail : ${esc(e.message || e)}</p></div>`;
+    return;
+  }
+  const byDay = new Map(days.map(d => [d.day, d]));
+  const claimCount = new Map();
+  claims.forEach(c => claimCount.set(c.day, (claimCount.get(c.day) || 0) + 1));
+
+  const describe = d => {
+    if (!d) return 'Vide';
+    if (d.reward_type === 'coins') return `${Number(d.amount).toLocaleString('fr-FR')} pièces`;
+    if (d.reward_type === 'booster') return `${d.amount} booster${d.amount > 1 ? 's' : ''}`;
+    if (d.reward_type === 'ephemeral') {
+      const e = ephs.find(x => x.id === d.eph_id);
+      return `${d.amount} × ${e ? e.name : '⚠ booster supprimé'}`;
+    }
+    const r = ridersAll.find(x => x.id === d.rider_id);
+    const v = d.variant !== 'standard' ? state.variants.get(d.variant) : null;
+    return `${d.amount > 1 ? d.amount + ' × ' : ''}${r ? r.name : '⚠ carte supprimée'}${v ? ' ' + v.icon : ''}`;
+  };
+
+  app.innerHTML = `<h1>Administration</h1>${adminTabs('calendrier')}
+    <div class="panel"><h2>Calendrier de l'Avent</h2>
+      <p class="muted">La case n° 1 s'ouvre à la date choisie, puis une case par jour (minuit, heure de Paris). Les joueurs ne voient le contenu d'une case qu'après l'avoir ouverte.</p>
+      <form id="advF" class="rform">
+        <div class="formgrid">
+          <label>Titre<input name="title" required maxlength="60" value="${esc(st.title)}"></label>
+          <label>Date de la case n° 1<input name="start" type="date" required value="${esc(st.start_date)}"></label>
+        </div>
+        <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="active" ${st.is_active ? 'checked' : ''}> Calendrier ouvert aux joueurs</label>
+        <label style="display:flex;gap:.5rem;align-items:center"><input type="checkbox" name="catchup" ${st.allow_catchup ? 'checked' : ''}> Les joueurs peuvent ouvrir les cases des jours passés</label>
+        <p id="advErr" class="error" role="alert"></p>
+        <div class="row"><button class="btn primary" type="submit">Enregistrer les réglages</button>
+          <button class="btn danger" type="button" id="advReset">Refermer toutes les cases (test)</button></div>
+      </form></div>
+    <div class="panel"><h2>Les 24 cases</h2>
+      <p class="muted" id="advSum"></p>
+      <div class="adv-admin" id="advGrid"></div></div>`;
+
+  const drawGrid = () => {
+    const empty = [];
+    $('#advGrid').innerHTML = Array.from({ length: 24 }, (_, i) => {
+      const n = i + 1, d = byDay.get(n), c = claimCount.get(n) || 0;
+      if (!d) empty.push(n);
+      return `<button class="adv-cell ${d ? '' : 'vide'}" type="button" data-day="${n}"><b>${n}</b>
+        <span>${esc(describe(d))}</span><small>${c} ouverture${c > 1 ? 's' : ''}</small></button>`;
+    }).join('');
+    $('#advSum').textContent = empty.length
+      ? `${24 - empty.length} / 24 cases remplies. Cases vides : ${empty.join(', ')}. Clique sur une case pour choisir son lot.`
+      : 'Les 24 cases sont remplies. Clique sur une case pour modifier son lot.';
+  };
+
+  $('#advF').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, err = $('#advErr');
+    err.textContent = '';
+    const title = f.elements['title'].value.trim(), start = f.elements['start'].value;
+    if (!title || !start) { err.textContent = 'Le titre et la date sont obligatoires.'; return; }
+    const patch = { title, start_date: start, is_active: f.elements['active'].checked, allow_catchup: f.elements['catchup'].checked };
+    const { error } = await sb.from('advent_settings').update(patch).eq('id', 1);
+    if (error) { err.textContent = error.message; return; }
+    st = { ...st, ...patch };
+    toast('Réglages enregistrés.', 'ok');
+  };
+  $('#advReset').onclick = async () => {
+    if (!await confirmBox('Refermer toutes les cases pour tous les joueurs ? Les lots déjà reçus ne sont pas repris.', 'Refermer')) return;
+    const r = await rpc('admin_advent_reset');
+    if (r.ok) { claimCount.clear(); drawGrid(); toast(`${r.data} ouverture${r.data > 1 ? 's' : ''} effacée${r.data > 1 ? 's' : ''}.`, 'ok'); }
+  };
+
+  /* Choix du lot d'une case */
+  const editDay = n => {
+    const d = byDay.get(n);
+    let rid = d?.rider_id ?? null;
+    const vOpts = [...state.variants.values()].map(v => `<option value="${esc(v.key)}" ${d?.variant === v.key ? 'selected' : ''}>${esc(v.icon)} ${esc(v.label)}</option>`).join('');
+    const m = openModal(`<h3>Case n° ${n}</h3>
+      <form id="dayF" class="rform">
+        <label>Type de lot<select name="type">
+          <option value="coins">💰 Pièces</option>
+          <option value="booster">📦 Boosters (ajoutés au stock du joueur)</option>
+          <option value="ephemeral">✨ Boosters éphémères (ouverts tout de suite)</option>
+          <option value="card">🃏 Une carte précise</option></select></label>
+        <label>Quantité<input name="amount" type="number" min="1" step="1" required value="${d ? d.amount : 1}"></label>
+        <div id="advEphF"><label>Booster éphémère<select name="eph">${ephs.length
+          ? ephs.map(e => `<option value="${esc(e.id)}" ${d?.eph_id === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')
+          : '<option value="">Aucun booster éphémère créé</option>'}</select></label></div>
+        <div id="advCardF">
+          <label>Rechercher une carte<input id="advQ" autocomplete="off" placeholder="Nom"></label>
+          <select id="advList" size="6" style="width:100%;margin:.4rem 0" aria-label="Cartes"></select>
+          <label>Version<select name="variant"><option value="standard">Normale</option>${vOpts}</select></label>
+          <p class="muted" id="advPick" style="margin:.3rem 0 0"></p>
+        </div>
+        <p class="muted" id="advHint" style="margin:0"></p>
+        <p id="dayErr" class="error" role="alert"></p>
+        <div class="row"><button type="button" class="btn" data-x>Annuler</button>
+          ${d ? '<button type="button" class="btn danger" id="dayDel">Vider la case</button>' : ''}
+          <button type="submit" class="btn primary">Enregistrer</button></div>
+      </form>`);
+    const f = $('#dayF', m.box);
+    f.elements['type'].value = d?.reward_type || 'booster';
+
+    const HINT = {
+      coins: 'Les pièces sont créditées tout de suite.',
+      booster: 'Les boosters arrivent dans le stock du joueur, qui les ouvre depuis la Boutique.',
+      ephemeral: 'Le joueur ouvre ces boosters à l\'instant, avec la composition du booster choisi (cartes Winter, etc.).',
+      card: 'Pour une version Winter, la carte doit faire partie de cette collection (Admin > Collections).',
+    };
+    const sync = () => {
+      const t = f.elements['type'].value;
+      $('#advEphF', m.box).hidden = t !== 'ephemeral';
+      $('#advCardF', m.box).hidden = t !== 'card';
+      $('#advHint', m.box).textContent = HINT[t] || '';
+    };
+    const drawList = () => {
+      const fq = nameKey($('#advQ', m.box).value);
+      const list = ridersAll.filter(r => !fq || nameKey(r.name).includes(fq)).slice(0, 200);
+      $('#advList', m.box).innerHTML = list.length
+        ? list.map(r => `<option value="${r.id}" ${r.id === rid ? 'selected' : ''}>${esc(r.name)} · ${esc(RARITY[r.rarity]?.label || r.rarity)}</option>`).join('')
+        : '<option value="" disabled>Aucun résultat</option>';
+    };
+    const showPick = () => {
+      const r = ridersAll.find(x => x.id === rid);
+      $('#advPick', m.box).textContent = r ? `Carte choisie : ${r.name}` : 'Aucune carte choisie.';
+    };
+    f.elements['type'].onchange = sync;
+    $('#advQ', m.box).oninput = drawList;
+    $('#advList', m.box).onchange = e => { rid = +e.target.value || null; showPick(); };
+    sync(); drawList(); showPick();
+    $('[data-x]', m.box).onclick = m.close;
+
+    const del = $('#dayDel', m.box);
+    if (del) del.onclick = async () => {
+      const { error } = await sb.from('advent_days').delete().eq('day', n);
+      if (error) { $('#dayErr', m.box).textContent = error.message; return; }
+      byDay.delete(n);
+      drawGrid(); m.close();
+      toast(`Case ${n} vidée.`, 'ok');
+    };
+
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const err = $('#dayErr', m.box);
+      err.textContent = '';
+      const type = f.elements['type'].value;
+      const amount = Number(f.elements['amount'].value);
+      const max = type === 'coins' ? 1000000 : type === 'booster' ? 100 : 10;
+      if (!Number.isInteger(amount) || amount < 1 || amount > max) { err.textContent = `Quantité invalide (1 à ${max.toLocaleString('fr-FR')}).`; return; }
+      const eph = f.elements['eph'].value;
+      const variant = f.elements['variant'].value;
+      if (type === 'ephemeral' && !eph) { err.textContent = 'Crée d\'abord un booster éphémère (onglet Boutique).'; return; }
+      if (type === 'card') {
+        if (!rid) { err.textContent = 'Choisis une carte dans la liste.'; return; }
+        if (variant !== 'standard' && !state.variantImg.has(`${variant}:${rid}`)) {
+          err.textContent = 'Cette carte n\'existe pas dans cette collection (Admin > Collections > Coureurs).';
+          return;
+        }
+      }
+      const row = {
+        day: n, reward_type: type, amount,
+        eph_id: type === 'ephemeral' ? eph : null,
+        rider_id: type === 'card' ? rid : null,
+        variant: type === 'card' ? variant : 'standard',
+      };
+      const btn = $('[type="submit"]', f); btn.disabled = true;
+      const { data, error } = await sb.from('advent_days').upsert(row).select().single();
+      btn.disabled = false;
+      if (error) { err.textContent = error.message; return; }
+      byDay.set(n, data);
+      drawGrid(); m.close();
+      toast(`Case ${n} enregistrée.`, 'ok');
+    };
+  };
+  $('#advGrid').onclick = e => {
+    const c = e.target.closest('[data-day]');
+    if (c) editDay(+c.dataset.day);
+  };
+  drawGrid();
 }
