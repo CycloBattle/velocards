@@ -970,7 +970,6 @@ async function handleSession(session) {
   try {
     try { await sb.rpc('check_my_badges'); } catch (e) { /* badges non installés : on continue */ }
     await refreshProfile();
-    await refreshDaily();
     await loadVariants();
     await loadAvatars([state.uid]);
     renderShell();
@@ -1200,16 +1199,6 @@ async function pageShop() {
           </div>
         </article>
       </div></section>
-        <article class="pack pack-${k}">
-          <span class="pack-tag">BOOSTER</span>
-          <h3 class="pack-title">${b.name}</h3>
-          <p>${b.odds}</p>
-          <div class="foil"><span>${b.name}</span><img src="img/boosters/${k}.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
-          <div class="pack-actions">
-            <button class="btn small" data-rates="${k}" title="${esc(ratesTitle(k))}">ℹ️ Probabilités</button>
-            <button class="btn primary" data-open="${k}">Ouvrir pour ${coin(b.price)}</button>
-          </div>
-        </article>`).join('')}</div></section>
 
     ${offers.length ? `<section class="shop-sec">
       <h2>Offres spéciales</h2>
