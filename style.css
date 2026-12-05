@@ -1550,3 +1550,69 @@ tr.me td { background: rgba(242,84,18,.14); }
 }
 .v3d-tip { margin: .2rem 0 0; text-align: center; font-size: .78rem; color: var(--muted); }
 .detail-card { flex: none; }
+
+/* =====================================================================
+   CORRECTIF FORMAT 11:18 : ouverture des boosters, dos, rebord, tranche 3D
+   ===================================================================== */
+
+/* ----- Ouverture des boosters ----- */
+.pk-deck {
+  --cw: min(300px, 74vw, calc((100dvh - 330px) * 11 / 18));
+  width: var(--cw) !important; max-width: none !important; height: auto !important;
+  aspect-ratio: 11 / 18 !important; position: relative; flex: none;
+}
+.pk-deck .pk-card {
+  position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; aspect-ratio: auto !important;
+}
+.pk-deck .pk-card.land { inset: 31.3% 0 !important; height: auto !important; }
+.pk-card .flip-in, .pk-card .face { width: 100% !important; height: 100% !important; }
+.pk-card .face {
+  border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important;
+  clip-path: var(--card-clip); overflow: hidden;
+}
+.pk-card.land .face { clip-path: var(--card-clip-land); }
+.pk-card .face.front .card.fa { width: 100% !important; height: 100% !important; aspect-ratio: auto !important; }
+
+/* Dos de carte */
+.pk-card .face.back::before, .pk-card .face.back::after { content: none !important; }
+.pk-card .face.back { background: linear-gradient(160deg, #2A1812, #120B09) !important; }
+.pk-card .face.back > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cback-fb {
+  position: absolute; inset: 0; display: grid; place-content: center; --rim-c: #F25412;
+  background: repeating-linear-gradient(135deg, rgba(255,255,255,.04) 0 14px, transparent 14px 28px);
+}
+.cback-fb b { font: 800 2.6rem/1 var(--font-display); color: #F25412; letter-spacing: .04em; text-shadow: 0 2px 10px rgba(0,0,0,.5); }
+.face.back.has-img .cback-fb { display: none; }
+
+/* ----- Petit rebord (liseré biseauté qui suit la forme de la carte) ----- */
+.card.fa { --rim-c: #b87333; --rim: 3px; }
+.card.fa.r-common { --rim-c: #b87333; }
+.card.fa.r-rare { --rim-c: #9fb4d6; }
+.card.fa.r-ultra { --rim-c: #8f5cff; }
+.card.fa.r-legendary { --rim-c: #e0a21a; }
+.card.fa.r-mythic { --rim-c: #d98b3a; }
+.card.fa.r-gold { --rim-c: #ffd34d; }
+.card.fa.r-holographic { --rim-c: #38e1ff; }
+.card.fa.has-variant { --rim-c: var(--vc); }
+.mini .card.fa, .pk-sum-item .card.fa, .adv-cell .card.fa { --rim: 1.6px; }
+.fa-rim { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 7; pointer-events: none; overflow: visible; }
+.fa-rim polygon { fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.fa-rim .rim-a { stroke: var(--rim-c); stroke-width: calc(var(--rim) * 2); opacity: .92; }
+.fa-rim .rim-b { stroke: url(#rimShine); stroke-width: calc(var(--rim) * 2); }
+.fa-rim .rim-c { stroke: rgba(0,0,0,.5); stroke-width: 1px; }
+
+/* ----- Visionneuse 3D : tranche épaisse, dos, rotation libre ----- */
+.v3d-front { position: relative; transform: translateZ(var(--half)); backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.v3d-front .card.fa { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.v3d-edge { aspect-ratio: auto !important; }
+.v3d-edge:nth-child(2n) { filter: brightness(.86); }
+.v3d-edge:nth-child(5n) { filter: brightness(1.3); }
+.v3d-back {
+  position: absolute; inset: 0; transform: translateZ(var(--zb)) rotateY(180deg);
+  backface-visibility: hidden; -webkit-backface-visibility: hidden; clip-path: var(--card-clip); overflow: hidden;
+  background: linear-gradient(160deg, #2A1812, #120B09);
+}
+.v3d.land .v3d-back { clip-path: var(--card-clip-land); }
+.v3d-back > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.v3d-back .cback-fb { z-index: 0; }
+.v3d-back.has-img .cback-fb { display: none; }
