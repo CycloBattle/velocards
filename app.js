@@ -497,6 +497,24 @@ function RiderStatsBars(r, { compact = false } = {}) {
    Options : cls (classes CSS), attrs (attributs HTML), count (×N), noStats (sans jauges), badge (ex. « ✓ Possédée ») */
 /* true = les cartes n'affichent que l'image (aucun texte). Mettre false pour réafficher nom, profil et jauges. */
 const CARD_ART_ONLY = true;
+/* ---------- Rebord des cartes ---------- */
+const CARD_RIM = true;     // false = aucun rebord. L'épaisseur se règle dans le CSS (--rim)
+/* Contour de la carte, en % : à garder identique à --card-clip et --card-clip-land du CSS */
+const CARD_POLY = '1.6,0 97.6,0 100,2 100,87.5 80.5,100 1.6,100 0,98.8 0,1.4';
+const CARD_POLY_LAND = '1.2,0 98.2,0 100,3 100,80 88.5,100 1.2,100 0,97 0,3';
+const rimSVG = land => {
+  if (!CARD_RIM) return '';
+  const p = land ? CARD_POLY_LAND : CARD_POLY;
+  return `<svg class="fa-rim" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    <polygon class="rim-a" points="${p}"/><polygon class="rim-b" points="${p}"/>
+    <polygon class="rim-c" points="${p}" transform="translate(1.25 1.25) scale(.975)"/></svg>`;
+};
+/* Dégradé de lumière partagé par tous les rebords */
+document.body.insertAdjacentHTML('beforeend', `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <linearGradient id="rimShine" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".35" stop-color="#fff" stop-opacity=".05"/>
+    <stop offset=".62" stop-color="#000" stop-opacity=".45"/><stop offset="1" stop-color="#fff" stop-opacity=".55"/>
+  </linearGradient></defs></svg>`);
 function cardHTML(r, o = {}) {
   if (typeof isCoach === 'function' && isCoach(r)) return coachCardHTML(r, o);
   const v = variantOf(r), k = kindOf(r), kd = CARD_KINDS[k];
@@ -507,6 +525,7 @@ function cardHTML(r, o = {}) {
     <span class="fa-foil" aria-hidden="true"></span>
     <span class="fa-sheen" aria-hidden="true"></span>
     <span class="fa-glare" aria-hidden="true"></span>
+    ${rimSVG(kd.land)}
     ${v ? `<span class="v-fx" aria-hidden="true"></span><span class="v-tag">${esc(v.icon)} ${esc(v.label)}</span>` : ''}
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
     <span class="flag">${flag(r.country)}</span>
@@ -542,39 +561,50 @@ document.addEventListener('pointerout', e => {
 /* Fenêtre de détail d'un coureur : carte + jauges complètes.
    count = nombre d'exemplaires possédés ; owned = false pour signaler une carte non possédée. */
 /* ---------- Visionneuse 3D : la carte pivote, avec épaisseur et reflets ---------- */
+const CARD_THICK = 14;     // épaisseur de la carte 3D, en pixels (essaie 10 à 22)
+
 function card3DHTML(r) {
-  const v = variantOf(r), kd = CARD_KINDS[kindOf(r)];
-  const edge = Array.from({ length: 8 }, (_, i) => `<i class="v3d-edge" style="--z:${-(i + 1)}px"></i>`).join('');
+  const v = variantOf(r), kd = CARD_KINDS[kindOf(r)], T = CARD_THICK;
+  const edge = Array.from({ length: T - 1 }, (_, i) => `<i class="v3d-edge" style="--z:${T / 2 - 1 - i}px"></i>`).join('');
   return `<div class="v3d ${kd.land ? 'land' : ''}" data-rar="${esc(r.rarity)}" ${v ? `style="--edge:${esc(v.color)}"` : ''}>
-      <div class="v3d-in">${edge}${cardHTML(r, { noStats: true })}</div>
+      <div class="v3d-in" style="--half:${T / 2}px">
+        ${edge}
+        <div class="v3d-back" style="--zb:${-T / 2}px"><span class="cback-fb">${rimSVG(kd.land)}<b>VC</b></span><img src="img/card-back${kd.land ? '-land' : ''}.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="if(!this.dataset.f){this.dataset.f=1;this.src='img/card-back.png'}else this.remove()"></div>
+        <div class="v3d-front">${cardHTML(r, { noStats: true })}</div>
+      </div>
       <span class="v3d-shadow"></span>
     </div>
-    <p class="v3d-tip">Glisse sur la carte pour la faire pivoter</p>
+    <p class="v3d-tip">Glisse sur la carte pour la faire tourner : tu peux voir sa tranche et son dos</p>
     <p style="text-align:center;margin:.4rem 0 0"><button class="btn small" type="button" data-gyro hidden>📱 Activer le gyroscope</button></p>`;
 }
 
 function bindViewer3D(root) {
   const v = $('.v3d', root);
   if (!v) return;
-  const inner = $('.v3d-in', v), face = $('.card', inner);
-  const MAX_Y = 38, MAX_X = 30;
+  const inner = $('.v3d-in', v), face = $('.v3d-front .card', inner);
+  const MAX_X = 32, HOVER_Y = 40;
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let tx = 0, ty = 0, cx = 0, cy = 0, drag = false, gyro = false, lastMove = 0;
+  let tx = 0, ty = 0, cx = 0, cy = 0, drag = false, gyro = false, lastMove = 0, lx = 0, ly = 0;
+  const home = () => Math.round(ty / 360) * 360;          // position « de face » la plus proche
   const t0 = performance.now();
 
-  const aim = (px, py) => {
-    const b = v.getBoundingClientRect();
-    ty = clamp(((px - b.left) / b.width - 0.5) * 2, -1, 1) * MAX_Y;
-    tx = -clamp(((py - b.top) / b.height - 0.5) * 2, -1, 1) * MAX_X;
-    lastMove = performance.now();
-  };
   v.addEventListener('pointerdown', e => {
-    drag = true;
+    drag = true; lx = e.clientX; ly = e.clientY; lastMove = performance.now();
     try { v.setPointerCapture(e.pointerId); } catch (err) { /* ignoré */ }
-    aim(e.clientX, e.clientY);
   });
-  v.addEventListener('pointermove', e => { if (drag || e.pointerType === 'mouse') aim(e.clientX, e.clientY); });
+  v.addEventListener('pointermove', e => {
+    if (drag) {                                            // on fait tourner la carte, sans limite
+      ty += (e.clientX - lx) * 0.7;
+      tx = clamp(tx - (e.clientY - ly) * 0.45, -MAX_X, MAX_X);
+      lx = e.clientX; ly = e.clientY; lastMove = performance.now();
+    } else if (e.pointerType === 'mouse') {                // survol à la souris : léger effet de perspective
+      const b = v.getBoundingClientRect();
+      ty = home() + clamp(((e.clientX - b.left) / b.width - 0.5) * 2, -1, 1) * HOVER_Y;
+      tx = -clamp(((e.clientY - b.top) / b.height - 0.5) * 2, -1, 1) * MAX_X * 0.75;
+      lastMove = performance.now();
+    }
+  });
   const release = () => { drag = false; lastMove = performance.now(); };
   v.addEventListener('pointerup', release);
   v.addEventListener('pointercancel', release);
@@ -582,15 +612,16 @@ function bindViewer3D(root) {
 
   const tick = now => {
     if (!v.isConnected) return;
-    if (!drag && !gyro && now - lastMove > 1400) {           // petit balancement quand on ne touche pas la carte
+    if (!drag && !gyro && now - lastMove > 1400) {         // repos : la carte revient de face et se balance doucement
       const t = (now - t0) / 1000;
-      ty = calm ? 0 : Math.sin(t * 0.9) * 16;
+      ty = home() + (calm ? 0 : Math.sin(t * 0.9) * 16);
       tx = calm ? 0 : Math.cos(t * 0.7) * 9;
     }
     cx += (tx - cx) * 0.12;
     cy += (ty - cy) * 0.12;
     inner.style.transform = `rotateX(${cx.toFixed(2)}deg) rotateY(${cy.toFixed(2)}deg)`;
-    face.style.setProperty('--mx', (50 + (cy / MAX_Y) * 46).toFixed(1) + '%');   // la lumière suit l'inclinaison
+    const a = ((cy % 360) + 540) % 360 - 180;              // angle entre -180 et 180 (0 = de face)
+    face.style.setProperty('--mx', (50 + (clamp(a, -60, 60) / 60) * 46).toFixed(1) + '%');   // la lumière suit l'inclinaison
     face.style.setProperty('--my', (50 - (cx / MAX_X) * 46).toFixed(1) + '%');
     requestAnimationFrame(tick);
   };
@@ -609,7 +640,7 @@ function bindViewer3D(root) {
           if (!v.isConnected) { window.removeEventListener('deviceorientation', on); return; }
           if (e.gamma == null || e.beta == null) return;
           gyro = true;
-          ty = clamp(e.gamma, -MAX_Y, MAX_Y);
+          ty = clamp(e.gamma, -60, 60);
           tx = clamp((55 - e.beta) * 0.8, -MAX_X, MAX_X);
         };
         window.addEventListener('deviceorientation', on);
@@ -1529,8 +1560,9 @@ function showReveal(type, cards, title) {
     el.setAttribute('role', 'button');
     el.tabIndex = 0;
     el.setAttribute('aria-label', `Carte ${i + 1} sur ${cards.length} : touche pour la retourner`);
+    const isLand = CARD_KINDS[kindOf(c)].land;
     el.innerHTML = `<div class="flip-in">
-      <div class="face back"><img src="img/card-back.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="this.remove()"></div>
+      <div class="face back"><span class="cback-fb">${rimSVG(isLand)}<b>VC</b></span><img src="img/card-back${isLand ? '-land' : ''}.png" alt="" onload="this.parentElement.classList.add('has-img')" onerror="if(!this.dataset.f){this.dataset.f=1;this.src='img/card-back.png'}else this.remove()"></div>
       <div class="face front">${cardHTML({ ...c, id: c.rider_id })}</div>
     </div>`;
     return el;
