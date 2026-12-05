@@ -505,6 +505,8 @@ function cardHTML(r, o = {}) {
   return `<div class="${cls}" ${v ? `data-variant="${esc(v.key)}" style="--vc:${esc(v.color)}"` : ''} title="${esc(r.name)}${v ? ' · ' + esc(v.label) : ''}" ${o.attrs || ''}>
     <div class="fa-art"><span class="mono">${k === 'rider' ? esc(initials(r.name)) : kd.icon}</span>${riderImg(r)}</div>
     <span class="fa-foil" aria-hidden="true"></span>
+    <span class="fa-sheen" aria-hidden="true"></span>
+    <span class="fa-glare" aria-hidden="true"></span>
     ${v ? `<span class="v-fx" aria-hidden="true"></span><span class="v-tag">${esc(v.icon)} ${esc(v.label)}</span>` : ''}
     <span class="bib">${String(r.id).padStart(3, '0')}</span>
     <span class="flag">${flag(r.country)}</span>
@@ -521,7 +523,8 @@ function cardHTML(r, o = {}) {
 
 /* Effet « carte brillante » : la lumière et l'inclinaison suivent le pointeur */
 document.addEventListener('pointermove', e => {
-  const c = e.target.closest ? e.target.closest('.card.fa, .card.coach') : null;
+  const c0 = e.target.closest ? e.target.closest('.card.fa, .card.coach') : null;
+  const c = c0 && !c0.closest('.v3d') ? c0 : null;
   if (!c) return;
   const b = c.getBoundingClientRect();
   if (!b.width) return;
@@ -538,6 +541,86 @@ document.addEventListener('pointerout', e => {
 
 /* Fenêtre de détail d'un coureur : carte + jauges complètes.
    count = nombre d'exemplaires possédés ; owned = false pour signaler une carte non possédée. */
+/* ---------- Visionneuse 3D : la carte pivote, avec épaisseur et reflets ---------- */
+function card3DHTML(r) {
+  const v = variantOf(r), kd = CARD_KINDS[kindOf(r)];
+  const edge = Array.from({ length: 8 }, (_, i) => `<i class="v3d-edge" style="--z:${-(i + 1)}px"></i>`).join('');
+  return `<div class="v3d ${kd.land ? 'land' : ''}" data-rar="${esc(r.rarity)}" ${v ? `style="--edge:${esc(v.color)}"` : ''}>
+      <div class="v3d-in">${edge}${cardHTML(r, { noStats: true })}</div>
+      <span class="v3d-shadow"></span>
+    </div>
+    <p class="v3d-tip">Glisse sur la carte pour la faire pivoter</p>
+    <p style="text-align:center;margin:.4rem 0 0"><button class="btn small" type="button" data-gyro hidden>📱 Activer le gyroscope</button></p>`;
+}
+
+function bindViewer3D(root) {
+  const v = $('.v3d', root);
+  if (!v) return;
+  const inner = $('.v3d-in', v), face = $('.card', inner);
+  const MAX_Y = 38, MAX_X = 30;
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let tx = 0, ty = 0, cx = 0, cy = 0, drag = false, gyro = false, lastMove = 0;
+  const t0 = performance.now();
+
+  const aim = (px, py) => {
+    const b = v.getBoundingClientRect();
+    ty = clamp(((px - b.left) / b.width - 0.5) * 2, -1, 1) * MAX_Y;
+    tx = -clamp(((py - b.top) / b.height - 0.5) * 2, -1, 1) * MAX_X;
+    lastMove = performance.now();
+  };
+  v.addEventListener('pointerdown', e => {
+    drag = true;
+    try { v.setPointerCapture(e.pointerId); } catch (err) { /* ignoré */ }
+    aim(e.clientX, e.clientY);
+  });
+  v.addEventListener('pointermove', e => { if (drag || e.pointerType === 'mouse') aim(e.clientX, e.clientY); });
+  const release = () => { drag = false; lastMove = performance.now(); };
+  v.addEventListener('pointerup', release);
+  v.addEventListener('pointercancel', release);
+  v.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !drag) lastMove = 0; });
+
+  const tick = now => {
+    if (!v.isConnected) return;
+    if (!drag && !gyro && now - lastMove > 1400) {           // petit balancement quand on ne touche pas la carte
+      const t = (now - t0) / 1000;
+      ty = calm ? 0 : Math.sin(t * 0.9) * 16;
+      tx = calm ? 0 : Math.cos(t * 0.7) * 9;
+    }
+    cx += (tx - cx) * 0.12;
+    cy += (ty - cy) * 0.12;
+    inner.style.transform = `rotateX(${cx.toFixed(2)}deg) rotateY(${cy.toFixed(2)}deg)`;
+    face.style.setProperty('--mx', (50 + (cy / MAX_Y) * 46).toFixed(1) + '%');   // la lumière suit l'inclinaison
+    face.style.setProperty('--my', (50 - (cx / MAX_X) * 46).toFixed(1) + '%');
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+
+  /* Mobile : inclinaison avec le gyroscope (demande d'autorisation sur iPhone) */
+  const gb = $('[data-gyro]', root);
+  if (gb && window.DeviceOrientationEvent && window.matchMedia && matchMedia('(pointer: coarse)').matches) {
+    gb.hidden = false;
+    gb.onclick = async () => {
+      try {
+        if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+          if (await DeviceOrientationEvent.requestPermission() !== 'granted') return;
+        }
+        const on = e => {
+          if (!v.isConnected) { window.removeEventListener('deviceorientation', on); return; }
+          if (e.gamma == null || e.beta == null) return;
+          gyro = true;
+          ty = clamp(e.gamma, -MAX_Y, MAX_Y);
+          tx = clamp((55 - e.beta) * 0.8, -MAX_X, MAX_X);
+        };
+        window.addEventListener('deviceorientation', on);
+        gb.hidden = true;
+      } catch (err) { /* gyroscope indisponible */ }
+    };
+  }
+}
+
+/* Fenêtre de détail d'un coureur : carte 3D + jauges complètes.
+   count = nombre d'exemplaires possédés ; owned = false pour signaler une carte non possédée. */
 function showRiderDetail(r, count = 0, owned = null) {
   const k = kindOf(r), kd = CARD_KINDS[k], v = variantOf(r);
   const meta = k === 'rider'
@@ -549,7 +632,7 @@ function showRiderDetail(r, count = 0, owned = null) {
       ? '<p class="muted">Légende du peloton : un ancien coureur, à coller dans la page des Légendes du classeur. Non jouable pour le moment.</p>'
       : (RiderStatsBars(r) || '<p class="muted">Compétences non renseignées.</p>');
   const m = openModal(`<div class="detail">
-      <div class="detail-card" style="width:${kd.land ? 240 : 150}px">${cardHTML(r, { noStats: true })}</div>
+      <div class="detail-card" style="width:${kd.land ? 'min(420px,88vw)' : 'min(290px,72vw)'}">${card3DHTML(r)}</div>
       <div class="detail-info">
         <h2>${esc(r.name)}</h2>
         <p class="muted">${meta}</p>
@@ -560,6 +643,7 @@ function showRiderDetail(r, count = 0, owned = null) {
     </div>
     <div class="row"><button class="btn primary" data-x>Fermer</button></div>`);
   $('[data-x]', m.box).onclick = m.close;
+  bindViewer3D(m.box);
 }
 
 /* Tableau du barème (1er au 30e) : utilisé dans l'onglet Équipe et le Portefeuille */
@@ -4346,7 +4430,7 @@ async function adminSpecialCards() {
       $('#rarF', m.box).hidden = t === 'gold';
       $('#tlabel', m.box).textContent = t === 'gold' ? 'Dernière équipe (facultatif)' : 'Équipe (obligatoire : elle choisit la page du classeur)';
       const sl = slug(f.elements['name'].value || 'nom-de-la-carte');
-      $('#chint', m.box).innerHTML = `Image par défaut : <code>${t === 'gold' ? `img/riders/${sl}.jpg` : `img/cards/${t}/${sl}.jpg`}</code> (même format 5:7 qu'une carte${t === 'gold' || t === 'bottle' ? '' : ', mais horizontal : 7:5'}).`;
+      $('#chint', m.box).innerHTML = `Image par défaut : <code>${t === 'gold' ? `img/riders/${sl}.jpg` : `img/cards/${t}/${sl}.jpg`}</code> (format 11:18, par exemple 550 × 900 px${t === 'gold' || t === 'bottle' ? '' : ' ; horizontal : 900 × 550 px'}).`;
     };
     f.elements['type'].onchange = sync;
     f.elements['name'].oninput = sync;
