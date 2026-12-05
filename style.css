@@ -1470,3 +1470,83 @@ tr.me td { background: rgba(242,84,18,.14); }
 .adv-cell small { color: var(--muted); font-size: .7rem; }
 .adv-cell.vide { border-style: dashed; opacity: .7; }
 .adv-cell:hover { border-color: var(--accent); }
+
+/* =====================================================================
+   NOUVEAU FORMAT DE CARTE 11:18 (550 x 900), REFLETS ET VISIONNEUSE 3D
+   ===================================================================== */
+:root {
+  --card-ratio: 11 / 18;
+  /* Forme de la carte : coin bas-droit coupé. Valeurs en % (x y), à ajuster si besoin */
+  --card-clip: polygon(1.6% 0%, 97.6% 0%, 100% 2%, 100% 87.5%, 80.5% 100%, 1.6% 100%, 0% 98.8%, 0% 1.4%);
+  --card-clip-land: polygon(1.2% 0%, 98.2% 0%, 100% 3%, 100% 80%, 88.5% 100%, 1.2% 100%, 0% 97%, 0% 3%);
+}
+
+/* Format */
+.card, .card.fa { aspect-ratio: var(--card-ratio); }
+.card.fa.land { aspect-ratio: 18 / 11; }
+.slot { aspect-ratio: var(--card-ratio); }
+.slot.land { aspect-ratio: 18 / 11; }
+.pk-deck .pk-card { aspect-ratio: var(--card-ratio); }
+.pk-deck .pk-card.land { aspect-ratio: 18 / 11; }
+
+/* La carte = ton image : plus de bordure ni de fond, la forme est découpée */
+.card.fa {
+  border: 0 !important; border-radius: 0 !important; background: transparent !important;
+  box-shadow: none !important; clip-path: var(--card-clip); overflow: hidden;
+}
+.card.fa.land { clip-path: var(--card-clip-land); }
+.card.fa .fa-art img { width: 100%; height: 100%; object-fit: cover; object-position: center top; }
+
+/* Reflets : halo de lumière + bande brillante qui suivent le pointeur */
+.card.fa .fa-glare, .card.fa .fa-sheen {
+  position: absolute; inset: 0; z-index: 6; pointer-events: none; opacity: 0; transition: opacity .25s;
+}
+.card.fa .fa-glare {
+  background: radial-gradient(circle at var(--mx, 50%) var(--my, 28%), rgba(255,255,255,.95), rgba(255,255,255,.28) 26%, transparent 56%);
+  mix-blend-mode: soft-light;
+}
+.card.fa .fa-sheen {
+  background:
+    linear-gradient(112deg, transparent calc(var(--mx, 50%) - 24%), rgba(255,255,255,.6) var(--mx, 50%), transparent calc(var(--mx, 50%) + 24%)),
+    linear-gradient(180deg, rgba(255,255,255,.12), transparent 40%);
+  mix-blend-mode: overlay;
+}
+.card.fa:hover .fa-glare, .v3d .card.fa .fa-glare { opacity: var(--gl, .5); }
+.card.fa:hover .fa-sheen, .v3d .card.fa .fa-sheen { opacity: calc(var(--gl, .5) * .85); }
+/* Intensité des reflets selon la rareté */
+.card.fa.r-common { --gl: .28; }
+.card.fa.r-rare { --gl: .4; }
+.card.fa.r-ultra { --gl: .55; }
+.card.fa.r-legendary { --gl: .7; }
+.card.fa.r-mythic { --gl: .8; }
+.card.fa.r-gold { --gl: .95; }
+.card.fa.has-variant { --gl: .85; }
+
+/* Visionneuse 3D (fenêtre de détail) */
+.v3d {
+  position: relative; width: 100%; padding: 12px 0 26px; perspective: 900px;
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab;
+  --edge: #b87333;
+}
+.v3d:active { cursor: grabbing; }
+.v3d[data-rar="common"] { --edge: #b87333; }
+.v3d[data-rar="rare"] { --edge: #9fb4d6; }
+.v3d[data-rar="ultra"] { --edge: #8f5cff; }
+.v3d[data-rar="legendary"] { --edge: #e0a21a; }
+.v3d[data-rar="mythic"] { --edge: #d98b3a; }
+.v3d[data-rar="gold"] { --edge: #ffd34d; }
+.v3d[data-rar="holographic"] { --edge: #38e1ff; }
+.v3d-in { position: relative; width: 100%; transform-style: preserve-3d; will-change: transform; }
+.v3d-in .card.fa { position: relative; transform: none !important; }
+.v3d-edge {
+  position: absolute; inset: 0; transform: translateZ(var(--z)); clip-path: var(--card-clip);
+  background: linear-gradient(135deg,
+    color-mix(in srgb, var(--edge) 50%, #000), var(--edge) 48%, color-mix(in srgb, var(--edge) 40%, #000));
+}
+.v3d.land .v3d-edge { clip-path: var(--card-clip-land); aspect-ratio: 18 / 11; }
+.v3d-shadow {
+  position: absolute; left: 14%; right: 14%; bottom: 8px; height: 16px; pointer-events: none;
+  background: radial-gradient(ellipse at center, rgba(0,0,0,.65), transparent 70%); filter: blur(4px);
+}
+.v3d-tip { margin: .2rem 0 0; text-align: center; font-size: .78rem; color: var(--muted); }
+.detail-card { flex: none; }
